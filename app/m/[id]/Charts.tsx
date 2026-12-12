@@ -13,7 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { Group } from '@/lib/cot';
-import { fmtInt, fmtSigned } from '@/lib/format';
+import { fmtInt, fmtPrice, fmtPriceAxis, fmtSigned } from '@/lib/format';
 
 export type ChartPoint = {
   d: string;
@@ -23,6 +23,7 @@ export type ChartPoint = {
   net52: number;
   low52: number;
   high52: number;
+  price: number | null;
 } & Record<string, number | string | null>;
 
 const RANGES = [
@@ -61,9 +62,13 @@ export default function Charts({
   hedgerLabel: string;
 }) {
   const [range, setRange] = useState('3Y');
+  const [showPrice, setShowPrice] = useState(true);
   const [on, setOn] = useState<Set<string>>(
     () => new Set(groups.filter((g) => g.role !== 'other' || g.key === 'asset').map((g) => g.key))
   );
+
+  const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
+  const priceOn = hasPrice && showPrice;
 
   const data = useMemo(() => {
     const w = RANGES.find((r) => r.label === range)!.weeks;
@@ -110,21 +115,48 @@ export default function Charts({
             {g.label}
           </button>
         ))}
+        {hasPrice && (
+          <button
+            onClick={() => setShowPrice((v) => !v)}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+              showPrice ? 'border-line' : 'border-transparent opacity-40'
+            }`}
+          >
+            <span className="h-0.5 w-3 bg-fg" />
+            Price (all charts)
+          </button>
+        )}
       </div>
 
       <div className="h-72 rounded-lg border border-line bg-surface p-3 sm:h-80">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
-            <YAxis tickFormatter={(v) => `${v}%`} width={48} {...axis} />
-            <ReferenceLine y={0} stroke="rgb(var(--muted))" strokeOpacity={0.6} />
-            <Tooltip {...tooltipStyle} formatter={(v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`} />
+            <YAxis yAxisId="left" tickFormatter={(v) => `${v}%`} width={48} {...axis} />
+            {priceOn && (
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={['auto', 'auto']}
+                tickFormatter={fmtPriceAxis}
+                width={54}
+                {...axis}
+              />
+            )}
+            <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeOpacity={0.6} />
+            <Tooltip
+              {...tooltipStyle}
+              formatter={(v: number, name: string) =>
+                name === 'Price' ? fmtPrice(v) : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`
+              }
+            />
             {groups
               .filter((g) => on.has(g.key))
               .map((g) => (
                 <Line
                   key={g.key}
+                  yAxisId="left"
                   dataKey={g.key}
                   name={g.label}
                   stroke={g.color}
@@ -133,6 +165,19 @@ export default function Charts({
                   isAnimationActive={false}
                 />
               ))}
+            {priceOn && (
+              <Line
+                yAxisId="right"
+                dataKey="price"
+                name="Price"
+                stroke="rgb(var(--fg))"
+                strokeOpacity={0.75}
+                strokeWidth={1.5}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls
+              />
+            )}
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -168,13 +213,14 @@ export default function Charts({
       )}
       <div className="h-56 rounded-lg border border-line bg-surface p-3">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
-            <ReferenceArea y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
-            <ReferenceArea y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
-            <ReferenceLine y={50} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
+            <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
+            <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
+            <ReferenceLine yAxisId="left" y={50} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis
+              yAxisId="left"
               domain={[0, 100]}
               ticks={[0, 10, 50, 90, 100]}
               tickFormatter={(v) => `${v}%`}
@@ -182,27 +228,45 @@ export default function Charts({
               width={48}
               {...axis}
             />
+            {priceOn && (
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={['auto', 'auto']}
+                tickFormatter={fmtPriceAxis}
+                width={54}
+                {...axis}
+              />
+            )}
             <Tooltip
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
                 const pt = payload[0].payload as ChartPoint;
-                if (pt.cot52 === null) return null;
+                if (pt.cot52 === null && pt.price === null) return null;
                 return (
                   <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
                     <div className="mb-1 text-muted">{label}</div>
-                    <div className="font-semibold num" style={{ color: '#f59e0b' }}>
-                      52W COT Index: {pt.cot52.toFixed(1)}%
-                    </div>
-                    <div className="mt-1 space-y-0.5 num text-muted">
-                      <div>Net: {fmtSigned(pt.net52)}</div>
-                      <div>52W High: {fmtSigned(pt.high52)}</div>
-                      <div>52W Low: {fmtSigned(pt.low52)}</div>
-                    </div>
+                    {pt.cot52 !== null && (
+                      <div className="font-semibold num" style={{ color: '#f59e0b' }}>
+                        52W COT Index: {pt.cot52.toFixed(1)}%
+                      </div>
+                    )}
+                    {priceOn && pt.price !== null && (
+                      <div className="font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                    )}
+                    {pt.cot52 !== null && (
+                      <div className="mt-1 space-y-0.5 num text-muted">
+                        <div>Net: {fmtSigned(pt.net52)}</div>
+                        <div>52W High: {fmtSigned(pt.high52)}</div>
+                        <div>52W Low: {fmtSigned(pt.low52)}</div>
+                      </div>
+                    )}
                   </div>
                 );
               }}
             />
             <Line
+              yAxisId="left"
               dataKey="cot52"
               name={`${specLabel} 52W COT Index`}
               stroke="#f59e0b"
@@ -211,6 +275,19 @@ export default function Charts({
               isAnimationActive={false}
               connectNulls={false}
             />
+            {priceOn && (
+              <Line
+                yAxisId="right"
+                dataKey="price"
+                name="Price"
+                stroke="rgb(var(--fg))"
+                strokeOpacity={0.75}
+                strokeWidth={1.5}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls
+              />
+            )}
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -221,15 +298,41 @@ export default function Charts({
       </p>
       <div className="h-56 rounded-lg border border-line bg-surface p-3">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
-            <ReferenceArea y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
-            <ReferenceArea y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
+            <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
+            <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
-            <YAxis domain={[0, 100]} ticks={[0, 10, 50, 90, 100]} interval={0} width={48} {...axis} />
-            <Tooltip {...tooltipStyle} formatter={(v: number) => Math.round(v)} />
-            <Line dataKey="spec" name={specLabel} stroke="#f59e0b" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
-            <Line dataKey="hedger" name={hedgerLabel} stroke="#a855f7" strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
+            <YAxis yAxisId="left" domain={[0, 100]} ticks={[0, 10, 50, 90, 100]} interval={0} width={48} {...axis} />
+            {priceOn && (
+              <YAxis
+                yAxisId="right"
+                orientation="right"
+                domain={['auto', 'auto']}
+                tickFormatter={fmtPriceAxis}
+                width={54}
+                {...axis}
+              />
+            )}
+            <Tooltip
+              {...tooltipStyle}
+              formatter={(v: number, name: string) => (name === 'Price' ? fmtPrice(v) : Math.round(v))}
+            />
+            <Line yAxisId="left" dataKey="spec" name={specLabel} stroke="#f59e0b" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
+            <Line yAxisId="left" dataKey="hedger" name={hedgerLabel} stroke="#a855f7" strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
+            {priceOn && (
+              <Line
+                yAxisId="right"
+                dataKey="price"
+                name="Price"
+                stroke="rgb(var(--fg))"
+                strokeOpacity={0.75}
+                strokeWidth={1.5}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls
+              />
+            )}
           </LineChart>
         </ResponsiveContainer>
       </div>

@@ -19,6 +19,7 @@ import {
   summarize,
   zScore,
 } from '@/lib/cot';
+import { getPrices } from '@/lib/prices';
 import IndexBar from '../../IndexBar';
 import { SignalTag } from '../../Overview';
 import Charts, { type ChartPoint } from './Charts';
@@ -55,6 +56,10 @@ export default async function MarketPage({ params }: { params: { id: string } })
     m.rows.map((r) => net(r, spec.key)),
     52
   );
+  const prices = await getPrices(
+    m.id,
+    m.rows.map((r) => r.d)
+  );
   const points: ChartPoint[] = m.rows.map((r, i) => {
     const ex = specExtremes52[i];
     const p: ChartPoint = {
@@ -65,6 +70,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
       net52: ex.net,
       low52: ex.low,
       high52: ex.high,
+      price: prices.get(r.d) ?? null,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;

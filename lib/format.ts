@@ -7,6 +7,19 @@ export type Signal = 'Crowded long' | 'Crowded short' | 'Neutral';
 export const fmtInt = (n: number) => new Intl.NumberFormat('en-US').format(Math.round(n));
 export const fmtSigned = (n: number, digits = 0) =>
   `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+export function fmtPrice(n: number): string {
+  const a = Math.abs(n);
+  const digits = a < 0.1 ? 5 : a < 2 ? 4 : a < 1000 ? 2 : 2;
+  return n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+export function fmtPriceAxis(n: number): string {
+  const a = Math.abs(n);
+  if (a < 0.1) return n.toFixed(4);
+  if (a < 2) return n.toFixed(2);
+  if (a >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  if (a >= 1000) return Math.round(n).toLocaleString('en-US');
+  return n.toFixed(1);
+}
 export const fmtDate = (d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
