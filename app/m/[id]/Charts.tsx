@@ -88,6 +88,10 @@ function ChartFrame({
   onZoom,
   onPan,
   onResetZoom,
+  hasPriceAxis,
+  priceScaled,
+  onScalePrice,
+  onResetPriceScale,
   children,
 }: {
   title: string;
@@ -98,11 +102,16 @@ function ChartFrame({
   onZoom: (factor: number, ratio?: number) => void;
   onPan: (deltaRatio: number) => void;
   onResetZoom: () => void;
+  hasPriceAxis: boolean;
+  priceScaled: boolean;
+  onScalePrice: (dy: number) => void;
+  onResetPriceScale: () => void;
   children: React.ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const pinchDist = useRef<number | null>(null);
   const dragX = useRef<number | null>(null);
+  const axisDragY = useRef<number | null>(null);
 
   // Intercept trackpad pinch (Ctrl/Meta + wheel) without hijacking normal page scroll.
   useEffect(() => {
@@ -196,10 +205,13 @@ function ChartFrame({
       >
         −
       </button>
-      {isZoomed && (
+      {(isZoomed || priceScaled) && (
         <button
           type="button"
-          onClick={onResetZoom}
+          onClick={() => {
+            onResetZoom();
+            onResetPriceScale();
+          }}
           className="rounded border border-line bg-bg/80 px-2 py-0.5 text-accent hover:text-fg"
         >
           Reset
@@ -233,11 +245,46 @@ function ChartFrame({
     >
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[11px] text-muted">
-          {expanded ? `${title} · ` : ''}Pinch or Ctrl+scroll to zoom{isZoomed ? ' · drag to pan' : ''}
+          {expanded ? `${title} · ` : ''}Pinch or Ctrl+scroll to zoom
+          {hasPriceAxis ? ' · drag right axis to scale price' : ''}
+          {isZoomed ? ' · drag to pan' : ''}
         </span>
         {controls}
       </div>
-      <div className={expanded ? 'flex-1 min-h-0' : heightClass}>{children}</div>
+      <div className={`relative ${expanded ? 'flex-1 min-h-0' : heightClass}`}>
+        {children}
+        {hasPriceAxis && (
+          <div
+            title="Hold and drag up/down to stretch or squeeze price (double-click to reset)"
+            style={{ touchAction: 'none' }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              axisDragY.current = e.clientY;
+            }}
+            onPointerMove={(e) => {
+              if (axisDragY.current === null) return;
+              e.stopPropagation();
+              const dy = e.clientY - axisDragY.current;
+              axisDragY.current = e.clientY;
+              if (dy !== 0) onScalePrice(dy);
+            }}
+            onPointerUp={(e) => {
+              if (axisDragY.current === null) return;
+              e.stopPropagation();
+              axisDragY.current = null;
+            }}
+            onPointerCancel={() => {
+              axisDragY.current = null;
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onResetPriceScale();
+            }}
+            className="absolute right-0 top-0 bottom-5 z-10 w-14 cursor-ns-resize rounded transition-colors hover:bg-fg/5 active:bg-fg/10"
+          />
+        )}
+      </div>
     </div>
   );
 
@@ -279,6 +326,11 @@ export default function Charts({
     net: true,
     cot52: true,
     cot3y: true,
+  });
+  const [priceScale, setPriceScale] = useState<Record<ChartKey, number>>({
+    net: 1,
+    cot52: 1,
+    cot3y: 1,
   });
   const [on, setOn] = useState<Set<string>>(
     () => new Set(groups.filter((g) => g.role !== 'other' || g.key === 'asset').map((g) => g.key))
@@ -393,6 +445,33 @@ export default function Charts({
 
   const resetZoom = useCallback(() => setZoom(null), []);
 
+  const scalePrice = useCallback((k: ChartKey, dy: number) => {
+    setPriceScale((s) => ({
+      ...s,
+      [k]: Math.min(10, Math.max(0.2, s[k] * Math.exp(dy * 0.008))),
+    }));
+  }, []);
+
+  const resetPriceScale = useCallback((k: ChartKey) => {
+    setPriceScale((s) => ({ ...s, [k]: 1 }));
+  }, []);
+
+  const priceBounds = useMemo(() => {
+    const vals = data.map((d) => d.price).filter((v): v is number => v !== null);
+    if (vals.length < 2) return null;
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const mid = (lo + hi) / 2;
+    const baseHalf = Math.max((hi - lo) / 2, Math.abs(mid) * 0.01 || 1) * 1.05;
+    return { mid, baseHalf };
+  }, [data]);
+
+  const priceDomainFor = (k: ChartKey): [number, number] | ['auto', 'auto'] => {
+    if (!priceBounds) return ['auto', 'auto'];
+    const half = priceBounds.baseHalf * priceScale[k];
+    return [priceBounds.mid - half, priceBounds.mid + half];
+  };
+
   const latest = mergedPoints[mergedPoints.length - 1];
   const spread52 = latest ? latest.high52 - latest.low52 : 0;
 
@@ -496,6 +575,10 @@ export default function Charts({
         onZoom={handleZoom}
         onPan={handlePan}
         onResetZoom={resetZoom}
+        hasPriceAxis={priceNet}
+        priceScaled={priceScale.net !== 1}
+        onScalePrice={(dy) => scalePrice('net', dy)}
+        onResetPriceScale={() => resetPriceScale('net')}
       >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceNet ? 4 : 8, bottom: 0, left: -8 }}>
@@ -506,7 +589,8 @@ export default function Charts({
               <YAxis
                 yAxisId="right"
                 orientation="right"
-                domain={['auto', 'auto']}
+                domain={priceDomainFor('net')}
+                allowDataOverflow
                 tickFormatter={fmtPriceAxis}
                 width={54}
                 {...axis}
@@ -606,6 +690,10 @@ export default function Charts({
         onZoom={handleZoom}
         onPan={handlePan}
         onResetZoom={resetZoom}
+        hasPriceAxis={priceCot52}
+        priceScaled={priceScale.cot52 !== 1}
+        onScalePrice={(dy) => scalePrice('cot52', dy)}
+        onResetPriceScale={() => resetPriceScale('cot52')}
       >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceCot52 ? 4 : 8, bottom: 0, left: -8 }}>
@@ -627,7 +715,8 @@ export default function Charts({
               <YAxis
                 yAxisId="right"
                 orientation="right"
-                domain={['auto', 'auto']}
+                domain={priceDomainFor('cot52')}
+                allowDataOverflow
                 tickFormatter={fmtPriceAxis}
                 width={54}
                 {...axis}
@@ -703,6 +792,10 @@ export default function Charts({
         onZoom={handleZoom}
         onPan={handlePan}
         onResetZoom={resetZoom}
+        hasPriceAxis={priceCot3y}
+        priceScaled={priceScale.cot3y !== 1}
+        onScalePrice={(dy) => scalePrice('cot3y', dy)}
+        onResetPriceScale={() => resetPriceScale('cot3y')}
       >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceCot3y ? 4 : 8, bottom: 0, left: -8 }}>
@@ -715,7 +808,8 @@ export default function Charts({
               <YAxis
                 yAxisId="right"
                 orientation="right"
-                domain={['auto', 'auto']}
+                domain={priceDomainFor('cot3y')}
+                allowDataOverflow
                 tickFormatter={fmtPriceAxis}
                 width={54}
                 {...axis}

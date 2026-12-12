@@ -14,6 +14,7 @@ export function fmtPrice(n: number): string {
 }
 export function fmtPriceAxis(n: number): string {
   const a = Math.abs(n);
+  if (a === 0) return '0';
   if (a < 0.1) return n.toFixed(4);
   if (a < 2) return n.toFixed(2);
   if (a >= 10000) return `${(n / 1000).toFixed(1)}k`;
