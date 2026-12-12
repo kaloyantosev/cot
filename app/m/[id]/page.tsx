@@ -53,6 +53,8 @@ export default async function MarketPage({ params }: { params: { id: string } })
 
   const specRolling = rollingIndex(m.rows.map((r) => netPctOI(r, spec.key)));
   const hedgerRolling = rollingIndex(m.rows.map((r) => netPctOI(r, hedger.key)));
+  const assetRolling =
+    m.report === 'tff' ? rollingIndex(m.rows.map((r) => netPctOI(r, 'asset'))) : null;
   const default52W = primary52WGroup(m);
   const extremes52ByGroup: Record<string, { cot52: number | null; net52: number; low52: number; high52: number }[]> = {};
   for (const g of groups) {
@@ -75,6 +77,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
       d: r.d,
       spec: specRolling[i],
       hedger: hedgerRolling[i],
+      asset3y: assetRolling ? assetRolling[i] : null,
       price: prices.get(r.d) ?? null,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
@@ -144,6 +147,9 @@ export default async function MarketPage({ params }: { params: { id: string } })
         points={points}
         extremes52ByGroup={extremes52ByGroup}
         default52WKey={default52W.key}
+        specKey={spec.key}
+        hedgerKey={hedger.key}
+        sector={m.sector}
         groups={groups}
         specLabel={spec.label}
         hedgerLabel={hedger.label}

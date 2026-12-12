@@ -26,55 +26,133 @@ export type ChartPoint = {
   d: string;
   spec: number | null;
   hedger: number | null;
+  asset3y: number | null;
   price: number | null;
 } & Record<string, number | string | null>;
 
-type MergedPoint = ChartPoint & Extreme52Point;
+type ZoneKind = 'bull-div' | 'flush' | 'crowded-short' | 'crowded-long' | 'bear-div';
+type MergedPoint = ChartPoint &
+  Extreme52Point & {
+    zoneNet: ZoneKind | null;
+    zoneCot52: ZoneKind | null;
+    zoneCot3y: ZoneKind | null;
+  };
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | 'All' | 'Custom';
 type ChartKey = 'net' | 'cot52' | 'cot3y';
-type ZoneKind = 'bull-div' | 'bear-div' | 'flush' | 'crowded-long';
 
-const ZONE_META: Record<ZoneKind, { label: string; color: string; opacity: number }> = {
-  'bull-div': { label: 'Bullish divergence', color: '#10b981', opacity: 0.16 },
-  flush: { label: 'Flush / Crowded short', color: '#22c55e', opacity: 0.11 },
-  'crowded-long': { label: 'Crowded long', color: '#f59e0b', opacity: 0.11 },
-  'bear-div': { label: 'Bearish divergence', color: '#ef4444', opacity: 0.16 },
+const HEDGER_KEYS = new Set(['dealer', 'comm', 'prod', 'swap']);
+
+const ZONE_META: Record<ZoneKind, { label: string; hedgerLabel: string; color: string; opacity: number }> = {
+  'bull-div': {
+    label: 'Bullish divergence',
+    hedgerLabel: 'Bullish divergence (hedgers long vs specs short)',
+    color: '#10b981',
+    opacity: 0.17,
+  },
+  flush: {
+    label: 'Flush (liquidation)',
+    hedgerLabel: 'Flush (hedgers absorbing)',
+    color: '#06b6d4',
+    opacity: 0.14,
+  },
+  'crowded-short': {
+    label: 'Crowded short',
+    hedgerLabel: 'Hedger accumulation (bullish)',
+    color: '#22c55e',
+    opacity: 0.11,
+  },
+  'crowded-long': {
+    label: 'Crowded long',
+    hedgerLabel: 'Hedger distribution (bearish)',
+    color: '#f59e0b',
+    opacity: 0.11,
+  },
+  'bear-div': {
+    label: 'Bearish divergence',
+    hedgerLabel: 'Bearish divergence (hedgers short vs specs long)',
+    color: '#ef4444',
+    opacity: 0.17,
+  },
 };
 
+/**
+ * Classifies one week's directional positioning index (0–100, where 0 = max bearish
+ * and 100 = max bullish for directional traders; inverted for commercial hedgers).
+ * Divergence compares the directional crowd against the opposite hedger group on the
+ * same lookback window, disabled on Rates where Leveraged Funds mirror the basis trade.
+ */
+function classifyRegime({
+  val,
+  prev4,
+  counterpart,
+  isHedger,
+  allowDivergence,
+  flushDrop,
+}: {
+  val: number | null;
+  prev4: number | null;
+  counterpart: number | null;
+  isHedger: boolean;
+  allowDivergence: boolean;
+  flushDrop: number;
+}): ZoneKind | null {
+  if (val === null) return null;
+
+  if (isHedger) {
+    // Commercials/dealers are contrarian: high index = bullish accumulation, low = bearish distribution.
+    if (allowDivergence && counterpart !== null) {
+      if (val >= 80 && counterpart <= 20) return 'bull-div';
+      if (val <= 20 && counterpart >= 80) return 'bear-div';
+    }
+    if (prev4 !== null && val >= 70 && val - prev4 >= flushDrop) return 'flush';
+    if (val >= 90) return 'crowded-short';
+    if (val <= 10) return 'crowded-long';
+    return null;
+  }
+
+  if (allowDivergence && counterpart !== null) {
+    if (val <= 20 && counterpart >= 80) return 'bull-div';
+    if (val >= 80 && counterpart <= 20) return 'bear-div';
+  }
+  if (prev4 !== null && val <= 30 && prev4 - val >= flushDrop) return 'flush';
+  if (val <= 10) return 'crowded-short';
+  if (val >= 90) return 'crowded-long';
+  return null;
+}
+
+/** Merges consecutive weeks with the same zone into non-overlapping Recharts ReferenceArea spans. */
 function buildZones(
   rows: MergedPoint[],
-  classify: (p: MergedPoint) => ZoneKind | null
+  pick: (p: MergedPoint) => ZoneKind | null
 ): { x1: string; x2: string; kind: ZoneKind }[] {
-  const zones: { x1: string; x2: string; kind: ZoneKind }[] = [];
-  let cur: { startIdx: number; endIdx: number; kind: ZoneKind } | null = null;
-
-  const flushCur = () => {
-    if (!cur) return;
-    const x1 = rows[cur.startIdx].d;
-    // Expand 1-week extremes by 1 neighbor so Recharts renders a visible box.
-    const endIdx =
-      cur.startIdx === cur.endIdx
-        ? cur.endIdx + 1 < rows.length
-          ? cur.endIdx + 1
-          : cur.endIdx
-        : cur.endIdx;
-    const startIdx =
-      cur.startIdx === endIdx && cur.startIdx > 0 ? cur.startIdx - 1 : cur.startIdx;
-    zones.push({ x1: rows[startIdx].d, x2: rows[endIdx].d, kind: cur.kind });
-    cur = null;
-  };
-
+  const runs: { startIdx: number; endIdx: number; kind: ZoneKind }[] = [];
   for (let i = 0; i < rows.length; i++) {
-    const k = classify(rows[i]);
-    if (k && cur && cur.kind === k) {
-      cur.endIdx = i;
-    } else {
-      flushCur();
-      if (k) cur = { startIdx: i, endIdx: i, kind: k };
+    const k = pick(rows[i]);
+    const prev = runs[runs.length - 1];
+    if (k && prev && prev.kind === k && prev.endIdx === i - 1) {
+      prev.endIdx = i;
+    } else if (k) {
+      runs.push({ startIdx: i, endIdx: i, kind: k });
     }
   }
-  flushCur();
-  return zones;
+
+  return runs.map((run) => {
+    let s = run.startIdx;
+    let e = run.endIdx;
+    // A 1-week zone has zero width on a categorical X-axis; widen into a neutral neighbor if available.
+    if (s === e) {
+      if (e + 1 < rows.length && pick(rows[e + 1]) === null) {
+        e = e + 1;
+      } else if (s - 1 >= 0 && pick(rows[s - 1]) === null) {
+        s = s - 1;
+      } else if (e + 1 < rows.length) {
+        e = e + 1;
+      } else if (s - 1 >= 0) {
+        s = s - 1;
+      }
+    }
+    return { x1: rows[s].d, x2: rows[e].d, kind: run.kind };
+  });
 }
 
 const RANGES: { label: RangeKey; weeks: number }[] = [
@@ -90,15 +168,6 @@ const MIN_ZOOM_WEEKS = 8;
 
 const axis = { stroke: 'rgb(var(--muted))', fontSize: 11, tickLine: false, axisLine: false };
 const grid = <CartesianGrid stroke="rgb(var(--line))" strokeDasharray="3 3" vertical={false} />;
-const tooltipStyle = {
-  contentStyle: {
-    background: 'rgb(var(--surface))',
-    border: '1px solid rgb(var(--line))',
-    borderRadius: 8,
-    fontSize: 12,
-  },
-  labelStyle: { color: 'rgb(var(--muted))', marginBottom: 4 },
-};
 
 const tickDate = (d: string) => {
   const [y, m] = d.split('-');
@@ -123,7 +192,7 @@ function ZonesToggle({ active, onClick }: { active: boolean; onClick: () => void
   return (
     <button
       onClick={onClick}
-      title="Highlight COT action zones (flush, crowded long, bullish/bearish divergence)"
+      title="Highlight COT action zones (flush, crowded short/long, bullish/bearish divergence)"
       className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
         active ? 'border-line text-fg' : 'border-transparent text-muted opacity-50 hover:opacity-80'
       }`}
@@ -134,25 +203,27 @@ function ZonesToggle({ active, onClick }: { active: boolean; onClick: () => void
   );
 }
 
-function ZoneLegend() {
+function ZoneLegend({ isHedger = false, note }: { isHedger?: boolean; note?: string }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
       {(Object.keys(ZONE_META) as ZoneKind[]).map((k) => (
         <span key={k} className="flex items-center gap-1.5">
           <span
             className="inline-block h-2.5 w-2.5 rounded-sm"
-            style={{ background: ZONE_META[k].color, opacity: 0.45 }}
+            style={{ background: ZONE_META[k].color, opacity: 0.5 }}
           />
-          {ZONE_META[k].label}
+          {isHedger ? ZONE_META[k].hedgerLabel : ZONE_META[k].label}
         </span>
       ))}
+      {note && <span className="text-muted/80">· {note}</span>}
     </div>
   );
 }
 
 /**
  * Wraps any chart with two-finger pinch-to-zoom, trackpad/Ctrl+wheel zoom,
- * drag-to-pan when zoomed, +/-/Reset buttons, and fullscreen Expand mode.
+ * drag-to-pan when zoomed, vertical drag scaling on the right Price Y-axis,
+ * +/-/Reset buttons, and fullscreen Expand mode.
  */
 function ChartFrame({
   title,
@@ -188,7 +259,6 @@ function ChartFrame({
   const dragX = useRef<number | null>(null);
   const axisDragY = useRef<number | null>(null);
 
-  // Intercept trackpad pinch (Ctrl/Meta + wheel) without hijacking normal page scroll.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -376,6 +446,9 @@ export default function Charts({
   points,
   extremes52ByGroup,
   default52WKey,
+  specKey,
+  hedgerKey,
+  sector,
   groups,
   specLabel,
   hedgerLabel,
@@ -383,6 +456,9 @@ export default function Charts({
   points: ChartPoint[];
   extremes52ByGroup: Record<string, Extreme52Point[]>;
   default52WKey: string;
+  specKey: string;
+  hedgerKey: string;
+  sector: string;
   groups: Group[];
   specLabel: string;
   hedgerLabel: string;
@@ -391,6 +467,7 @@ export default function Charts({
   const maxDate = points[points.length - 1]?.d ?? '';
   const defaultFrom = points[Math.max(0, points.length - 156)]?.d ?? minDate;
 
+  const isRates = sector === 'Rates';
   const [range, setRange] = useState<RangeKey>('3Y');
   const [customFrom, setCustomFrom] = useState(defaultFrom);
   const [customTo, setCustomTo] = useState(maxDate);
@@ -426,16 +503,61 @@ export default function Charts({
   }, [expanded]);
 
   const active52Group = groups.find((g) => g.key === group52) ?? groups[0];
+  const active52IsHedger = HEDGER_KEYS.has(active52Group.key);
   const active52Series = extremes52ByGroup[active52Group.key] ?? [];
+  const hedger52Series = extremes52ByGroup[hedgerKey] ?? [];
+  const spec52Series = extremes52ByGroup[specKey] ?? [];
+  const asset52Series = extremes52ByGroup.asset ?? [];
 
-  const mergedPoints = useMemo<MergedPoint[]>(
-    () =>
-      points.map((p, i) => ({
+  // Compute per-week action zones across the full history BEFORE slicing so 4-week flush
+  // detection stays accurate even at the left edge of 3M / 6M / Custom views.
+  const mergedPoints = useMemo<MergedPoint[]>(() => {
+    const primary3y = (p: ChartPoint) => (isRates && p.asset3y !== null ? p.asset3y : p.spec);
+
+    return points.map((p, i) => {
+      const ex = active52Series[i] ?? { cot52: null, net52: 0, low52: 0, high52: 0 };
+      const prev4Point = i >= 4 ? points[i - 4] : null;
+      const prev4Ex = i >= 4 ? active52Series[i - 4] : null;
+
+      // Chart 1 (Net % OI) & Chart 3 (3Y COT Index): pure 3Y % OI signals.
+      // On Rates, use Asset Managers (real-money directional) instead of basis-trade Leveraged Funds.
+      const p3 = primary3y(p);
+      const p3Prev4 = prev4Point ? primary3y(prev4Point) : null;
+      const z3y = classifyRegime({
+        val: p3,
+        prev4: p3Prev4,
+        counterpart: p.hedger,
+        isHedger: false,
+        allowDivergence: !isRates,
+        flushDrop: 30,
+      });
+
+      // Chart 2 (52W COT Index): pure 52W signals for the selected group, using same-timeframe
+      // 52W counterpart (and inverting contrarian polarity when a hedger/commercial group is selected).
+      const counterpart52 = active52IsHedger
+        ? (isRates ? asset52Series[i]?.cot52 : spec52Series[i]?.cot52) ?? null
+        : hedger52Series[i]?.cot52 ?? null;
+      // On Rates, Leveraged Funds mirror the basis trade rather than directional sentiment, so skip
+      // spec-vs-dealer divergence; on all other sectors (and for real money vs dealers on Equities), allow it.
+      const allow52Div = !isRates && (active52Group.key === specKey || active52Group.key === 'asset' || active52IsHedger);
+      const z52 = classifyRegime({
+        val: ex.cot52,
+        prev4: prev4Ex?.cot52 ?? null,
+        counterpart: counterpart52,
+        isHedger: active52IsHedger,
+        allowDivergence: allow52Div,
+        flushDrop: 35,
+      });
+
+      return {
         ...p,
-        ...(active52Series[i] ?? { cot52: null, net52: 0, low52: 0, high52: 0 }),
-      })),
-    [points, active52Series]
-  );
+        ...ex,
+        zoneNet: z3y,
+        zoneCot52: z52,
+        zoneCot3y: z3y,
+      };
+    });
+  }, [points, active52Series, hedger52Series, spec52Series, asset52Series, active52Group.key, active52IsHedger, isRates, specKey]);
 
   const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
   const allPriceOn = showPrice.net && showPrice.cot52 && showPrice.cot3y;
@@ -553,47 +675,17 @@ export default function Charts({
     return [priceBounds.mid - half, priceBounds.mid + half];
   };
 
+  // Strictly separate zone arrays — each chart ONLY computes & renders its own.
   const zonesNet = useMemo(
-    () =>
-      showZones.net
-        ? buildZones(data, (p) => {
-            if (p.spec !== null && p.hedger !== null && p.spec <= 20 && p.hedger >= 80) return 'bull-div';
-            if (p.spec !== null && p.hedger !== null && p.spec >= 80 && p.hedger <= 20) return 'bear-div';
-            if ((p.cot52 !== null && p.cot52 <= 10) || (p.spec !== null && p.spec <= 10)) return 'flush';
-            if ((p.cot52 !== null && p.cot52 >= 90) || (p.spec !== null && p.spec >= 90)) return 'crowded-long';
-            return null;
-          })
-        : [],
+    () => (showZones.net ? buildZones(data, (p) => p.zoneNet) : []),
     [data, showZones.net]
   );
-
   const zonesCot52 = useMemo(
-    () =>
-      showZones.cot52
-        ? buildZones(data, (p) => {
-            if (p.cot52 === null) return null;
-            if (p.cot52 <= 10 && p.hedger !== null && p.hedger >= 75) return 'bull-div';
-            if (p.cot52 >= 90 && p.hedger !== null && p.hedger <= 25) return 'bear-div';
-            if (p.cot52 <= 10) return 'flush';
-            if (p.cot52 >= 90) return 'crowded-long';
-            return null;
-          })
-        : [],
+    () => (showZones.cot52 ? buildZones(data, (p) => p.zoneCot52) : []),
     [data, showZones.cot52]
   );
-
   const zonesCot3y = useMemo(
-    () =>
-      showZones.cot3y
-        ? buildZones(data, (p) => {
-            if (p.spec === null) return null;
-            if (p.hedger !== null && p.spec <= 20 && p.hedger >= 80) return 'bull-div';
-            if (p.hedger !== null && p.spec >= 80 && p.hedger <= 20) return 'bear-div';
-            if (p.spec <= 10) return 'flush';
-            if (p.spec >= 90) return 'crowded-long';
-            return null;
-          })
-        : [],
+    () => (showZones.cot3y ? buildZones(data, (p) => p.zoneCot3y) : []),
     [data, showZones.cot3y]
   );
 
@@ -606,6 +698,8 @@ export default function Charts({
       n.has(k) ? n.delete(k) : n.add(k);
       return n;
     });
+
+  const ratesZoneNote = isRates ? 'Rates zones track Asset Managers (basis-trade adjusted)' : undefined;
 
   return (
     <section className="space-y-4">
@@ -692,7 +786,7 @@ export default function Charts({
         ))}
       </div>
 
-      {showZones.net && <ZoneLegend />}
+      {showZones.net && <ZoneLegend note={ratesZoneNote} />}
 
       <ChartFrame
         title="Net positioning, % of open interest"
@@ -725,22 +819,44 @@ export default function Charts({
               />
             )}
             <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeOpacity={0.6} />
-            {zonesNet.map((z, idx) => (
-              <ReferenceArea
-                key={`zn-${idx}`}
-                yAxisId="left"
-                x1={z.x1}
-                x2={z.x2}
-                fill={ZONE_META[z.kind].color}
-                fillOpacity={ZONE_META[z.kind].opacity}
-                ifOverflow="extendDomain"
-              />
-            ))}
+            {showZones.net &&
+              zonesNet.map((z, idx) => (
+                <ReferenceArea
+                  key={`zn-${idx}`}
+                  yAxisId="left"
+                  x1={z.x1}
+                  x2={z.x2}
+                  fill={ZONE_META[z.kind].color}
+                  fillOpacity={ZONE_META[z.kind].opacity}
+                  ifOverflow="extendDomain"
+                />
+              ))}
             <Tooltip
-              {...tooltipStyle}
-              formatter={(v: number, name: string) =>
-                name === 'Price' ? fmtPrice(v) : `${v > 0 ? '+' : ''}${v.toFixed(1)}%`
-              }
+              content={({ active, payload, label }) => {
+                if (!active || !payload?.length) return null;
+                const pt = payload[0].payload as MergedPoint;
+                return (
+                  <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+                    <div className="mb-1 text-muted">{label}</div>
+                    {showZones.net && pt.zoneNet && (
+                      <div className="mb-1 font-semibold" style={{ color: ZONE_META[pt.zoneNet].color }}>
+                        {ZONE_META[pt.zoneNet].label}
+                      </div>
+                    )}
+                    <div className="space-y-0.5 num">
+                      {payload.map((entry) => {
+                        if (typeof entry.value !== 'number') return null;
+                        const isP = entry.name === 'Price';
+                        return (
+                          <div key={String(entry.dataKey)} style={{ color: isP ? 'rgb(var(--fg))' : entry.color }}>
+                            {entry.name}: {isP ? fmtPrice(entry.value) : `${entry.value > 0 ? '+' : ''}${entry.value.toFixed(1)}%`}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }}
             />
             {groups
               .filter((g) => on.has(g.key))
@@ -823,7 +939,12 @@ export default function Charts({
           </div>
         </div>
       )}
-      {showZones.cot52 && <ZoneLegend />}
+      {showZones.cot52 && (
+        <ZoneLegend
+          isHedger={active52IsHedger}
+          note={isRates && active52Group.key === 'lev' ? 'Caution: Leveraged Funds reflect basis trade on Rates' : undefined}
+        />
+      )}
       <ChartFrame
         title={`Rolling extremes · 52-week COT Index (${active52Group.label})`}
         heightClass="h-60"
@@ -843,29 +964,19 @@ export default function Charts({
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
-            {zonesCot3y.map((z, idx) => (
-              <ReferenceArea
-                key={`z3y-${idx}`}
-                yAxisId="left"
-                x1={z.x1}
-                x2={z.x2}
-                fill={ZONE_META[z.kind].color}
-                fillOpacity={ZONE_META[z.kind].opacity}
-                ifOverflow="extendDomain"
-              />
-            ))}
             <ReferenceLine yAxisId="left" y={50} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
-            {zonesCot52.map((z, idx) => (
-              <ReferenceArea
-                key={`z52-${idx}`}
-                yAxisId="left"
-                x1={z.x1}
-                x2={z.x2}
-                fill={ZONE_META[z.kind].color}
-                fillOpacity={ZONE_META[z.kind].opacity}
-                ifOverflow="extendDomain"
-              />
-            ))}
+            {showZones.cot52 &&
+              zonesCot52.map((z, idx) => (
+                <ReferenceArea
+                  key={`z52-${idx}`}
+                  yAxisId="left"
+                  x1={z.x1}
+                  x2={z.x2}
+                  fill={ZONE_META[z.kind].color}
+                  fillOpacity={ZONE_META[z.kind].opacity}
+                  ifOverflow="extendDomain"
+                />
+              ))}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis
               yAxisId="left"
@@ -895,6 +1006,11 @@ export default function Charts({
                 return (
                   <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
                     <div className="mb-1 text-muted">{label}</div>
+                    {showZones.cot52 && pt.zoneCot52 && (
+                      <div className="mb-1 font-semibold" style={{ color: ZONE_META[pt.zoneCot52].color }}>
+                        {active52IsHedger ? ZONE_META[pt.zoneCot52].hedgerLabel : ZONE_META[pt.zoneCot52].label}
+                      </div>
+                    )}
                     {pt.cot52 !== null && (
                       <div className="font-semibold num" style={{ color: active52Group.color }}>
                         {active52Group.label} 52W: {pt.cot52.toFixed(1)}%
@@ -951,7 +1067,7 @@ export default function Charts({
       <p className="-mt-2 text-sm text-muted">
         Where each week&apos;s net % OI sat within the prior 156 weeks. Shaded bands mark the 0–10 and 90–100 extremes.
       </p>
-      {showZones.cot3y && <ZoneLegend />}
+      {showZones.cot3y && <ZoneLegend note={ratesZoneNote} />}
       <ChartFrame
         title="COT Index, rolling 3-year range"
         heightClass="h-60"
@@ -971,17 +1087,18 @@ export default function Charts({
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
-            {zonesCot3y.map((z, idx) => (
-              <ReferenceArea
-                key={`z3y-${idx}`}
-                yAxisId="left"
-                x1={z.x1}
-                x2={z.x2}
-                fill={ZONE_META[z.kind].color}
-                fillOpacity={ZONE_META[z.kind].opacity}
-                ifOverflow="extendDomain"
-              />
-            ))}
+            {showZones.cot3y &&
+              zonesCot3y.map((z, idx) => (
+                <ReferenceArea
+                  key={`z3y-${idx}`}
+                  yAxisId="left"
+                  x1={z.x1}
+                  x2={z.x2}
+                  fill={ZONE_META[z.kind].color}
+                  fillOpacity={ZONE_META[z.kind].opacity}
+                  ifOverflow="extendDomain"
+                />
+              ))}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis yAxisId="left" domain={[0, 100]} ticks={[0, 10, 50, 90, 100]} interval={0} width={48} {...axis} />
             {priceCot3y && (
@@ -996,15 +1113,51 @@ export default function Charts({
               />
             )}
             <Tooltip
-              {...tooltipStyle}
-              formatter={(v: number, name: string) => (name === 'Price' ? fmtPrice(v) : Math.round(v))}
+              content={({ active, payload, label }) => {
+                if (!active || !payload?.length) return null;
+                const pt = payload[0].payload as MergedPoint;
+                return (
+                  <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+                    <div className="mb-1 text-muted">{label}</div>
+                    {showZones.cot3y && pt.zoneCot3y && (
+                      <div className="mb-1 font-semibold" style={{ color: ZONE_META[pt.zoneCot3y].color }}>
+                        {ZONE_META[pt.zoneCot3y].label}
+                      </div>
+                    )}
+                    <div className="space-y-0.5 num">
+                      {payload.map((entry) => {
+                        if (typeof entry.value !== 'number') return null;
+                        const isP = entry.name === 'Price';
+                        return (
+                          <div key={String(entry.dataKey)} style={{ color: isP ? 'rgb(var(--fg))' : entry.color }}>
+                            {entry.name}: {isP ? fmtPrice(entry.value) : Math.round(entry.value)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }}
             />
+            {isRates && (
+              <Line
+                yAxisId="left"
+                dataKey="asset3y"
+                name="Asset Managers"
+                stroke="#3b82f6"
+                strokeWidth={2}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls={false}
+              />
+            )}
             <Line
               yAxisId="left"
               dataKey="spec"
               name={specLabel}
               stroke="#f59e0b"
-              strokeWidth={2}
+              strokeWidth={isRates ? 1.25 : 2}
+              strokeOpacity={isRates ? 0.55 : 1}
               dot={false}
               isAnimationActive={false}
               connectNulls={false}
