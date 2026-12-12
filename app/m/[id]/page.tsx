@@ -13,6 +13,7 @@ import {
   longShort,
   net,
   netPctOI,
+  primary52WGroup,
   rollingExtremes,
   rollingIndex,
   specGroup,
@@ -52,24 +53,28 @@ export default async function MarketPage({ params }: { params: { id: string } })
 
   const specRolling = rollingIndex(m.rows.map((r) => netPctOI(r, spec.key)));
   const hedgerRolling = rollingIndex(m.rows.map((r) => netPctOI(r, hedger.key)));
-  const specExtremes52 = rollingExtremes(
-    m.rows.map((r) => net(r, spec.key)),
-    52
-  );
+  const default52W = primary52WGroup(m);
+  const extremes52ByGroup: Record<string, { cot52: number | null; net52: number; low52: number; high52: number }[]> = {};
+  for (const g of groups) {
+    extremes52ByGroup[g.key] = rollingExtremes(
+      m.rows.map((r) => net(r, g.key)),
+      52
+    ).map((ex) => ({
+      cot52: ex.index === null ? null : Math.round(ex.index * 10) / 10,
+      net52: ex.net,
+      low52: ex.low,
+      high52: ex.high,
+    }));
+  }
   const prices = await getPrices(
     m.id,
     m.rows.map((r) => r.d)
   );
   const points: ChartPoint[] = m.rows.map((r, i) => {
-    const ex = specExtremes52[i];
     const p: ChartPoint = {
       d: r.d,
       spec: specRolling[i],
       hedger: hedgerRolling[i],
-      cot52: ex.index === null ? null : Math.round(ex.index * 10) / 10,
-      net52: ex.net,
-      low52: ex.low,
-      high52: ex.high,
       price: prices.get(r.d) ?? null,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
@@ -135,7 +140,14 @@ export default async function MarketPage({ params }: { params: { id: string } })
         </p>
       )}
 
-      <Charts points={points} groups={groups} specLabel={spec.label} hedgerLabel={hedger.label} />
+      <Charts
+        points={points}
+        extremes52ByGroup={extremes52ByGroup}
+        default52WKey={default52W.key}
+        groups={groups}
+        specLabel={spec.label}
+        hedgerLabel={hedger.label}
+      />
 
       <section className="space-y-3">
         <h2 className="font-semibold">All trader groups · {fmtDate(last.d)}</h2>

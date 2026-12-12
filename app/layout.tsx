@@ -22,7 +22,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body className="min-h-screen flex flex-col">
         <header className="border-b border-line bg-surface">
-          <div className="mx-auto max-w-6xl px-4 h-14 flex items-center justify-between gap-4">
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
             <Link href="/" className="font-semibold tracking-tight">
               COT Positioning
             </Link>
@@ -36,9 +36,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </nav>
           </div>
         </header>
-        <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-8">{children}</main>
+        <main className="flex-1 mx-auto w-full max-w-[1520px] px-4 sm:px-6 py-7">{children}</main>
         <footer className="border-t border-line text-xs text-muted">
-          <div className="mx-auto max-w-6xl px-4 py-5 flex flex-col sm:flex-row gap-2 justify-between">
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 py-5 flex flex-col sm:flex-row gap-2 justify-between">
             <span>
               Source: CFTC Commitments of Traders (futures only), refreshed weekly. Not investment advice.
             </span>

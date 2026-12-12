@@ -97,6 +97,13 @@ export const GROUPS: Record<Report, Group[]> = {
 
 export const specGroup = (m: Market) => GROUPS[m.report].find((g) => g.role === 'spec')!;
 export const hedgerGroup = (m: Market) => GROUPS[m.report].find((g) => g.role === 'hedger')!;
+/** Best primary trader group for 52W rolling extremes by asset class. */
+export function primary52WGroup(m: Market): Group {
+  if (m.report === 'tff' && (m.sector === 'Rates' || m.sector === 'Equities')) {
+    return GROUPS.tff.find((g) => g.key === 'asset')!;
+  }
+  return specGroup(m);
+}
 
 function pair(row: Row, key: string): Pair {
   if (key === 'comm') {

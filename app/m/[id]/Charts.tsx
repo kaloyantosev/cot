@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CartesianGrid,
   Line,
@@ -15,17 +15,21 @@ import {
 import type { Group } from '@/lib/cot';
 import { fmtInt, fmtPrice, fmtPriceAxis, fmtSigned } from '@/lib/format';
 
-export type ChartPoint = {
-  d: string;
-  spec: number | null;
-  hedger: number | null;
+export type Extreme52Point = {
   cot52: number | null;
   net52: number;
   low52: number;
   high52: number;
+};
+
+export type ChartPoint = {
+  d: string;
+  spec: number | null;
+  hedger: number | null;
   price: number | null;
 } & Record<string, number | string | null>;
 
+type MergedPoint = ChartPoint & Extreme52Point;
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | 'All' | 'Custom';
 type ChartKey = 'net' | 'cot52' | 'cot3y';
 
@@ -37,6 +41,8 @@ const RANGES: { label: RangeKey; weeks: number }[] = [
   { label: '5Y', weeks: 260 },
   { label: 'All', weeks: Infinity },
 ];
+
+const MIN_ZOOM_WEEKS = 8;
 
 const axis = { stroke: 'rgb(var(--muted))', fontSize: 11, tickLine: false, axisLine: false };
 const grid = <CartesianGrid stroke="rgb(var(--line))" strokeDasharray="3 3" vertical={false} />;
@@ -69,13 +75,192 @@ function PriceToggle({ active, onClick, label = 'Price' }: { active: boolean; on
   );
 }
 
+/**
+ * Wraps any chart with two-finger pinch-to-zoom, trackpad/Ctrl+wheel zoom,
+ * drag-to-pan when zoomed, +/-/Reset buttons, and fullscreen Expand mode.
+ */
+function ChartFrame({
+  title,
+  heightClass,
+  expanded,
+  onToggleExpand,
+  isZoomed,
+  onZoom,
+  onPan,
+  onResetZoom,
+  children,
+}: {
+  title: string;
+  heightClass: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  isZoomed: boolean;
+  onZoom: (factor: number, ratio?: number) => void;
+  onPan: (deltaRatio: number) => void;
+  onResetZoom: () => void;
+  children: React.ReactNode;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const pinchDist = useRef<number | null>(null);
+  const dragX = useRef<number | null>(null);
+
+  // Intercept trackpad pinch (Ctrl/Meta + wheel) without hijacking normal page scroll.
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const ratio = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0.5;
+      const factor = e.deltaY < 0 ? 0.82 : 1.22;
+      onZoom(factor, ratio);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [onZoom]);
+
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchDist.current = Math.hypot(dx, dy);
+    } else if (e.touches.length === 1 && isZoomed) {
+      dragX.current = e.touches[0].clientX;
+    }
+  };
+
+  const onTouchMove = (e: React.TouchEvent) => {
+    const el = boxRef.current;
+    if (!el) return;
+    if (e.touches.length === 2 && pinchDist.current !== null) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0 && Math.abs(dist - pinchDist.current) > 4) {
+        const rect = el.getBoundingClientRect();
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const ratio = rect.width > 0 ? Math.min(1, Math.max(0, (midX - rect.left) / rect.width)) : 0.5;
+        onZoom(pinchDist.current / dist, ratio);
+        pinchDist.current = dist;
+      }
+    } else if (e.touches.length === 1 && isZoomed && dragX.current !== null) {
+      const rect = el.getBoundingClientRect();
+      const dx = e.touches[0].clientX - dragX.current;
+      if (rect.width > 0 && Math.abs(dx) > 6) {
+        onPan(-dx / rect.width);
+        dragX.current = e.touches[0].clientX;
+      }
+    }
+  };
+
+  const onTouchEnd = () => {
+    pinchDist.current = null;
+    dragX.current = null;
+  };
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (!isZoomed || e.button !== 0) return;
+    dragX.current = e.clientX;
+  };
+
+  const onMouseMove = (e: React.MouseEvent) => {
+    if (!isZoomed || dragX.current === null || !boxRef.current) return;
+    const rect = boxRef.current.getBoundingClientRect();
+    const dx = e.clientX - dragX.current;
+    if (rect.width > 0 && Math.abs(dx) > 6) {
+      onPan(-dx / rect.width);
+      dragX.current = e.clientX;
+    }
+  };
+
+  const onMouseUp = () => {
+    dragX.current = null;
+  };
+
+  const controls = (
+    <div className="flex items-center gap-1 text-xs">
+      <button
+        type="button"
+        onClick={() => onZoom(0.75, 0.5)}
+        title="Zoom in (or pinch)"
+        className="rounded border border-line bg-bg/80 px-1.5 py-0.5 text-muted hover:text-fg"
+      >
+        +
+      </button>
+      <button
+        type="button"
+        onClick={() => onZoom(1.33, 0.5)}
+        title="Zoom out (or pinch)"
+        className="rounded border border-line bg-bg/80 px-1.5 py-0.5 text-muted hover:text-fg"
+      >
+        −
+      </button>
+      {isZoomed && (
+        <button
+          type="button"
+          onClick={onResetZoom}
+          className="rounded border border-line bg-bg/80 px-2 py-0.5 text-accent hover:text-fg"
+        >
+          Reset
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onToggleExpand}
+        title={expanded ? 'Close enlarged view (Esc)' : 'Enlarge chart'}
+        className="rounded border border-line bg-bg/80 px-2 py-0.5 text-muted hover:text-fg"
+      >
+        {expanded ? 'Close' : '⤢'}
+      </button>
+    </div>
+  );
+
+  const frame = (
+    <div
+      ref={boxRef}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onMouseDown={onMouseDown}
+      onMouseMove={onMouseMove}
+      onMouseUp={onMouseUp}
+      onMouseLeave={onMouseUp}
+      style={{ touchAction: 'pan-y' }}
+      className={`relative rounded-lg border border-line bg-surface p-3 select-none ${
+        isZoomed ? 'cursor-grab active:cursor-grabbing' : ''
+      } ${expanded ? 'flex h-full flex-col' : ''}`}
+    >
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-muted">
+          {expanded ? `${title} · ` : ''}Pinch or Ctrl+scroll to zoom{isZoomed ? ' · drag to pan' : ''}
+        </span>
+        {controls}
+      </div>
+      <div className={expanded ? 'flex-1 min-h-0' : heightClass}>{children}</div>
+    </div>
+  );
+
+  if (!expanded) return frame;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-bg/90 p-3 backdrop-blur-sm sm:p-6">
+      <div className="mx-auto h-full max-w-[1600px]">{frame}</div>
+    </div>
+  );
+}
+
 export default function Charts({
   points,
+  extremes52ByGroup,
+  default52WKey,
   groups,
   specLabel,
   hedgerLabel,
 }: {
   points: ChartPoint[];
+  extremes52ByGroup: Record<string, Extreme52Point[]>;
+  default52WKey: string;
   groups: Group[];
   specLabel: string;
   hedgerLabel: string;
@@ -87,6 +272,9 @@ export default function Charts({
   const [range, setRange] = useState<RangeKey>('3Y');
   const [customFrom, setCustomFrom] = useState(defaultFrom);
   const [customTo, setCustomTo] = useState(maxDate);
+  const [group52, setGroup52] = useState(default52WKey);
+  const [zoom, setZoom] = useState<[number, number] | null>(null);
+  const [expanded, setExpanded] = useState<ChartKey | null>(null);
   const [showPrice, setShowPrice] = useState<Record<ChartKey, boolean>>({
     net: true,
     cot52: true,
@@ -94,6 +282,27 @@ export default function Charts({
   });
   const [on, setOn] = useState<Set<string>>(
     () => new Set(groups.filter((g) => g.role !== 'other' || g.key === 'asset').map((g) => g.key))
+  );
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
+
+  const active52Group = groups.find((g) => g.key === group52) ?? groups[0];
+  const active52Series = extremes52ByGroup[active52Group.key] ?? [];
+
+  const mergedPoints = useMemo<MergedPoint[]>(
+    () =>
+      points.map((p, i) => ({
+        ...p,
+        ...(active52Series[i] ?? { cot52: null, net52: 0, low52: 0, high52: 0 }),
+      })),
+    [points, active52Series]
   );
 
   const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
@@ -108,17 +317,83 @@ export default function Charts({
     setShowPrice({ net: next, cot52: next, cot3y: next });
   };
 
-  const data = useMemo(() => {
+  const selectRange = (r: RangeKey) => {
+    setRange(r);
+    setZoom(null);
+  };
+
+  const baseData = useMemo(() => {
     if (range === 'Custom') {
       const from = customFrom || minDate;
       const to = customTo || maxDate;
-      return points.filter((p) => p.d >= from && p.d <= to);
+      return mergedPoints.filter((p) => p.d >= from && p.d <= to);
     }
     const w = RANGES.find((r) => r.label === range)!.weeks;
-    return Number.isFinite(w) ? points.slice(-w) : points;
-  }, [points, range, customFrom, customTo, minDate, maxDate]);
+    return Number.isFinite(w) ? mergedPoints.slice(-w) : mergedPoints;
+  }, [mergedPoints, range, customFrom, customTo, minDate, maxDate]);
 
-  const latest = points[points.length - 1];
+  const data = useMemo(() => {
+    if (!zoom) return baseData;
+    const start = Math.max(0, Math.min(zoom[0], baseData.length - 1));
+    const end = Math.max(start, Math.min(zoom[1], baseData.length - 1));
+    return baseData.slice(start, end + 1);
+  }, [baseData, zoom]);
+
+  const handleZoom = useCallback(
+    (factor: number, ratio = 0.5) => {
+      const total = baseData.length;
+      if (total <= MIN_ZOOM_WEEKS) return;
+      setZoom((prev) => {
+        const [curStart, curEnd] = prev ?? [0, total - 1];
+        const curLen = curEnd - curStart + 1;
+        const nextLen = Math.round(curLen * factor);
+        if (nextLen >= total) return null;
+        const clampedLen = Math.max(MIN_ZOOM_WEEKS, Math.min(total, nextLen));
+        const anchor = curStart + Math.round((curLen - 1) * ratio);
+        let nextStart = Math.round(anchor - (clampedLen - 1) * ratio);
+        let nextEnd = nextStart + clampedLen - 1;
+        if (nextStart < 0) {
+          nextStart = 0;
+          nextEnd = clampedLen - 1;
+        }
+        if (nextEnd >= total) {
+          nextEnd = total - 1;
+          nextStart = total - clampedLen;
+        }
+        return [nextStart, nextEnd];
+      });
+    },
+    [baseData.length]
+  );
+
+  const handlePan = useCallback(
+    (deltaRatio: number) => {
+      const total = baseData.length;
+      setZoom((prev) => {
+        if (!prev) return null;
+        const [curStart, curEnd] = prev;
+        const len = curEnd - curStart + 1;
+        const shift = Math.round(deltaRatio * len);
+        if (shift === 0) return prev;
+        let nextStart = curStart + shift;
+        let nextEnd = curEnd + shift;
+        if (nextStart < 0) {
+          nextStart = 0;
+          nextEnd = len - 1;
+        }
+        if (nextEnd >= total) {
+          nextEnd = total - 1;
+          nextStart = total - len;
+        }
+        return [nextStart, nextEnd];
+      });
+    },
+    [baseData.length]
+  );
+
+  const resetZoom = useCallback(() => setZoom(null), []);
+
+  const latest = mergedPoints[mergedPoints.length - 1];
   const spread52 = latest ? latest.high52 - latest.low52 : 0;
 
   const toggle = (k: string) =>
@@ -147,14 +422,14 @@ export default function Charts({
             {RANGES.map((r) => (
               <button
                 key={r.label}
-                onClick={() => setRange(r.label)}
+                onClick={() => selectRange(r.label)}
                 className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
               >
                 {r.label}
               </button>
             ))}
             <button
-              onClick={() => setRange('Custom')}
+              onClick={() => selectRange('Custom')}
               className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
             >
               Custom
@@ -172,7 +447,10 @@ export default function Charts({
               value={customFrom}
               min={minDate}
               max={customTo || maxDate}
-              onChange={(e) => setCustomFrom(e.target.value)}
+              onChange={(e) => {
+                setCustomFrom(e.target.value);
+                setZoom(null);
+              }}
               className="rounded border border-line bg-bg px-2 py-1 text-fg"
             />
           </label>
@@ -183,7 +461,10 @@ export default function Charts({
               value={customTo}
               min={customFrom || minDate}
               max={maxDate}
-              onChange={(e) => setCustomTo(e.target.value)}
+              onChange={(e) => {
+                setCustomTo(e.target.value);
+                setZoom(null);
+              }}
               className="rounded border border-line bg-bg px-2 py-1 text-fg"
             />
           </label>
@@ -206,7 +487,16 @@ export default function Charts({
         ))}
       </div>
 
-      <div className="h-72 rounded-lg border border-line bg-surface p-3 sm:h-80">
+      <ChartFrame
+        title="Net positioning, % of open interest"
+        heightClass="h-72 sm:h-80"
+        expanded={expanded === 'net'}
+        onToggleExpand={() => setExpanded((e) => (e === 'net' ? null : 'net'))}
+        isZoomed={zoom !== null}
+        onZoom={handleZoom}
+        onPan={handlePan}
+        onResetZoom={resetZoom}
+      >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceNet ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
@@ -258,16 +548,31 @@ export default function Charts({
             )}
           </LineChart>
         </ResponsiveContainer>
-      </div>
+      </ChartFrame>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <h2 className="font-semibold">Rolling extremes · 52-week COT Index</h2>
         {hasPrice && <PriceToggle active={priceCot52} onClick={() => togglePrice('cot52')} />}
       </div>
       <p className="-mt-2 text-sm text-muted">
-        Where {specLabel} net contracts (Long − Short) sit within the trailing 52-week high–low range. 0% = 52W max
-        short; 100% = 52W max long.
+        Where {active52Group.label} net contracts (Long − Short) sit within the trailing 52-week high–low range. 0% =
+        52W max short; 100% = 52W max long.
       </p>
+      <div className="flex flex-wrap gap-1.5">
+        {groups.map((g) => (
+          <button
+            key={g.key}
+            onClick={() => setGroup52(g.key)}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+              group52 === g.key ? 'border-line bg-surface text-fg' : 'border-transparent text-muted opacity-55 hover:opacity-85'
+            }`}
+          >
+            <span className="h-2 w-2 rounded-full" style={{ background: g.color }} />
+            {g.label}
+            {g.key === default52WKey && <span className="text-[10px] text-muted">default</span>}
+          </button>
+        ))}
+      </div>
       {latest && latest.cot52 !== null && (
         <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
           <div className="rounded-lg border border-line bg-surface px-3 py-2">
@@ -292,7 +597,16 @@ export default function Charts({
           </div>
         </div>
       )}
-      <div className="h-56 rounded-lg border border-line bg-surface p-3">
+      <ChartFrame
+        title={`Rolling extremes · 52-week COT Index (${active52Group.label})`}
+        heightClass="h-60"
+        expanded={expanded === 'cot52'}
+        onToggleExpand={() => setExpanded((e) => (e === 'cot52' ? null : 'cot52'))}
+        isZoomed={zoom !== null}
+        onZoom={handleZoom}
+        onPan={handlePan}
+        onResetZoom={resetZoom}
+      >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceCot52 ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
@@ -322,14 +636,14 @@ export default function Charts({
             <Tooltip
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
-                const pt = payload[0].payload as ChartPoint;
+                const pt = payload[0].payload as MergedPoint;
                 if (pt.cot52 === null && pt.price === null) return null;
                 return (
                   <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
                     <div className="mb-1 text-muted">{label}</div>
                     {pt.cot52 !== null && (
-                      <div className="font-semibold num" style={{ color: '#f59e0b' }}>
-                        52W COT Index: {pt.cot52.toFixed(1)}%
+                      <div className="font-semibold num" style={{ color: active52Group.color }}>
+                        {active52Group.label} 52W: {pt.cot52.toFixed(1)}%
                       </div>
                     )}
                     {priceCot52 && pt.price !== null && (
@@ -349,8 +663,8 @@ export default function Charts({
             <Line
               yAxisId="left"
               dataKey="cot52"
-              name={`${specLabel} 52W COT Index`}
-              stroke="#f59e0b"
+              name={`${active52Group.label} 52W COT Index`}
+              stroke={active52Group.color}
               strokeWidth={2}
               dot={false}
               isAnimationActive={false}
@@ -371,7 +685,7 @@ export default function Charts({
             )}
           </LineChart>
         </ResponsiveContainer>
-      </div>
+      </ChartFrame>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <h2 className="font-semibold">COT Index, rolling 3-year range</h2>
@@ -380,7 +694,16 @@ export default function Charts({
       <p className="-mt-2 text-sm text-muted">
         Where each week&apos;s net % OI sat within the prior 156 weeks. Shaded bands mark the 0–10 and 90–100 extremes.
       </p>
-      <div className="h-56 rounded-lg border border-line bg-surface p-3">
+      <ChartFrame
+        title="COT Index, rolling 3-year range"
+        heightClass="h-60"
+        expanded={expanded === 'cot3y'}
+        onToggleExpand={() => setExpanded((e) => (e === 'cot3y' ? null : 'cot3y'))}
+        isZoomed={zoom !== null}
+        onZoom={handleZoom}
+        onPan={handlePan}
+        onResetZoom={resetZoom}
+      >
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceCot3y ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
@@ -437,7 +760,7 @@ export default function Charts({
             )}
           </LineChart>
         </ResponsiveContainer>
-      </div>
+      </ChartFrame>
     </section>
   );
 }
