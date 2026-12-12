@@ -18,7 +18,6 @@ import {
   primary52WGroup,
   rollingExtremes,
   rollingIndex,
-  specGroup,
   summarize,
   zScore,
 } from '@/lib/cot';
@@ -47,7 +46,6 @@ export default async function MarketPage({ params }: { params: { id: string } })
   if (!m) notFound();
 
   const s = summarize(m);
-  const spec = specGroup(m);
   const hedger = hedgerGroup(m);
   const groups = GROUPS[m.report];
   const last = m.rows[m.rows.length - 1];
@@ -85,6 +83,8 @@ export default async function MarketPage({ params }: { params: { id: string } })
       osc: c.val,
       oscDelta4: c.delta4,
       oscPhase: c.phase,
+      cycle52: c.cycle52,
+      cycle3y: c.cycle3y,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;
@@ -132,20 +132,20 @@ export default async function MarketPage({ params }: { params: { id: string } })
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat
-          label={`${spec.label} net`}
+          label={`${s.specLabel} net`}
           value={`${fmtSigned(s.specPct, 1)}% OI`}
           sub={`${fmtSigned(s.specNet)} contracts`}
         />
-        <Stat label="COT Index 3Y" value={Math.round(s.specIndex)} sub={`26W: ${Math.round(s.specIndex26)}`} />
-        <Stat label="Z-score 3Y" value={fmtSigned(s.specZ, 2)} sub={`Δ 1W ${fmtSigned(s.specChgPct, 1)} pp of OI`} />
+        <Stat label="Composite Oscillator" value={fmtSigned(s.osc, 1)} sub={s.oscPhase} />
+        <Stat label="COT Index 3Y" value={Math.round(s.specIndex)} sub={`26W: ${Math.round(s.specIndex26)} · Z ${fmtSigned(s.specZ, 2)}`} />
         <Stat label="Open interest" value={fmtInt(s.oi)} sub={`${fmtSigned(s.oiChg, 1)}% w/w`} />
       </div>
 
       {s.divergence && (
         <p className="text-sm">
-          <span className="text-accent">◆</span> {spec.label} (index {Math.round(s.specIndex)}) and {hedger.label}{' '}
+          <span className="text-accent">◆</span> {s.specLabel} (index {Math.round(s.specIndex)}) and {hedger.label}{' '}
           (index {Math.round(s.hedgerIndex)}) sit at opposite ends of their 3-year ranges: hedgers are taking the other
-          side of a stretched speculative position.
+          side of a stretched position.
         </p>
       )}
 
@@ -155,10 +155,6 @@ export default async function MarketPage({ params }: { params: { id: string } })
         index3yByGroup={index3yByGroup}
         compositeMeta={compMeta}
         defaultGroupKey={default52W.key}
-        specKey={spec.key}
-        hedgerKey={hedger.key}
-        hedgerLabel={hedger.label}
-        sector={m.sector}
         groups={groups}
       />
 

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { fmtSigned, type Signal } from '@/lib/format';
+import type { CompositePhase } from '@/lib/cot';
 import IndexBar from './IndexBar';
 
 export interface OverviewRow {
@@ -17,19 +18,31 @@ export interface OverviewRow {
   specIndex26: number;
   specZ: number;
   hedgerIndex: number;
+  osc: number;
+  oscPhase: CompositePhase;
   signal: Signal;
   divergence: boolean;
 }
 
-type SortKey = 'sector' | 'specPct' | 'specChgPct' | 'specIndex' | 'specIndex26' | 'specZ';
+type SortKey = 'sector' | 'specPct' | 'specChgPct' | 'specIndex' | 'specIndex26' | 'specZ' | 'osc';
 
 const COLS: { key: SortKey; label: string; title: string }[] = [
-  { key: 'specPct', label: 'Net % OI', title: 'Speculative net position as % of open interest' },
+  { key: 'specPct', label: 'Net % OI', title: 'Primary group net position as % of open interest' },
   { key: 'specChgPct', label: 'Δ 1W', title: 'Week-over-week change in net % of OI (percentage points)' },
-  { key: 'specIndex', label: 'COT Index 3Y', title: 'Position of current net % OI within its 3-year min–max range (0–100)' },
+  { key: 'specIndex', label: 'COT Index 3Y', title: 'Position of primary group net % OI within its 3-year range (0–100)' },
   { key: 'specIndex26', label: '26W', title: 'Same index over the last 26 weeks' },
   { key: 'specZ', label: 'Z 3Y', title: 'Standard deviations from the 3-year mean' },
+  { key: 'osc', label: 'Composite', title: 'Multi-participant oscillator (−100 Accumulation to +100 Distribution)' },
 ];
+
+const PHASE_COLOR: Record<CompositePhase, string> = {
+  Accumulation: 'text-up',
+  'Sell-off': 'text-cyan-400',
+  Markup: 'text-up',
+  Equilibrium: 'text-muted',
+  Unwind: 'text-orange-400',
+  Distribution: 'text-down',
+};
 
 export function SignalTag({ signal }: { signal: Signal }) {
   const cls =
@@ -101,7 +114,7 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
               return [
                 header && (
                   <tr key={`h-${r.sector}`} className="bg-bg/60">
-                    <td colSpan={7} className="px-4 py-1.5 text-xs font-medium uppercase tracking-wide text-muted">
+                    <td colSpan={8} className="px-4 py-1.5 text-xs font-medium uppercase tracking-wide text-muted">
                       {r.sector}
                     </td>
                   </tr>
@@ -129,6 +142,9 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
                   </td>
                   <td className="px-3 py-2 text-right num text-muted">{Math.round(r.specIndex26)}</td>
                   <td className="px-3 py-2 text-right num">{fmtSigned(r.specZ, 1)}</td>
+                  <td className={`px-3 py-2 text-right num font-medium ${PHASE_COLOR[r.oscPhase]}`} title={r.oscPhase}>
+                    {fmtSigned(r.osc, 0)}
+                  </td>
                   <td className="px-4 py-2">
                     <SignalTag signal={r.signal} />
                   </td>

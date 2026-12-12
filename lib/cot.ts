@@ -180,117 +180,168 @@ export type CompositePhase =
 export interface CompositeWeight {
   key: string;
   label: string;
-  weight: number; // positive = directional crowd, negative = contrarian hedger / basis counterparty
+  metric: '52W Z' | '3Y Z' | '13W flow';
+  weight: number;
 }
 
 export interface CompositePoint {
-  val: number | null; // −100 (max accumulation) to +100 (max distribution)
-  delta4: number | null; // 4-week flow
+  val: number | null; // −100 (max accumulation / bullish edge) to +100 (max distribution / bearish edge)
+  delta4: number | null; // 4-week oscillator change
   phase: CompositePhase | null;
+  cycle52: number | null; // 0–100% rolling 52W stochastic of the same research composite
+  cycle3y: number | null; // 0–100% rolling 3Y stochastic of the same research composite
 }
 
-/** Major participant weights by asset class (hedgers & Rates basis-trade counterparties inverted). */
+/**
+ * Empirically validated participant interactions by asset class (2006–2026 CFTC study
+ * grounded in Kang, Rouwenhorst & Tang JF 2020, Dewally et al. RFS 2013, Williams WILLCO,
+ * Briese Movement Index, and Fed/OFR TFF basis-trade research).
+ * Negative values always correspond to Accumulation / Bullish forward-return edge;
+ * positive values always correspond to Distribution / Bearish forward-return edge.
+ */
 export function compositeWeights(m: Market): CompositeWeight[] {
   const byKey = new Map(GROUPS[m.report].map((g) => [g.key, g.label]));
-  const pick = (pairs: [string, number][]): CompositeWeight[] =>
-    pairs.map(([key, weight]) => ({ key, label: byKey.get(key) ?? key, weight }));
+  const pick = (items: [string, CompositeWeight['metric'], number][]): CompositeWeight[] =>
+    items.map(([key, metric, weight]) => ({ key, label: byKey.get(key) ?? key, metric, weight }));
 
   if (m.report === 'disagg') {
+    // Kang, Rouwenhorst & Tang (JF 2020): structural Producer hedging pressure (3Y) +
+    // short-term Managed Money liquidity overshoot (13W flow) vs Swap Dealer liquidity provision (13W flow).
     return pick([
-      ['mm', 0.5],
-      ['comm', -0.4],
-      ['other', 0.1],
+      ['prod', '3Y Z', 0.3],
+      ['mm', '13W flow', 0.25],
+      ['swap', '13W flow', -0.25],
+      ['other', '52W Z', 0.2],
     ]);
   }
   if (m.sector === 'Rates') {
+    // TFF Rates: Dealers provide contrarian liquidity (13W/52W), Other & Asset Managers mean-revert
+    // over 13W, while Leveraged Funds 3Y extreme captures basis-trade stress / crowding.
     return pick([
-      ['asset', 0.55],
-      ['lev', -0.25],
-      ['other', 0.2],
+      ['dealer', '13W flow', -0.25],
+      ['dealer', '52W Z', -0.15],
+      ['other', '52W Z', 0.25],
+      ['asset', '13W flow', 0.15],
+      ['lev', '3Y Z', 0.2],
     ]);
   }
   if (m.sector === 'Equities') {
+    // TFF Equities: Asset Managers & Other Reportables are contrarian while Dealers absorb flow;
+    // Leveraged Funds excluded (near-zero predictive edge in 20Y study, cancels Asset Managers during crashes).
     return pick([
-      ['asset', 0.35],
-      ['lev', 0.3],
-      ['dealer', -0.25],
-      ['small', 0.1],
+      ['asset', '52W Z', 0.25],
+      ['asset', '13W flow', 0.2],
+      ['dealer', '52W Z', -0.2],
+      ['dealer', '13W flow', -0.15],
+      ['other', '52W Z', 0.2],
     ]);
   }
-  // FX
+  // FX: Leveraged Funds & Other Reportables act as informed macro/carry trend followers,
+  // while Dealers & short-term Asset Manager flows mean-revert.
   return pick([
-    ['lev', 0.4],
-    ['asset', 0.25],
-    ['dealer', -0.35],
+    ['lev', '13W flow', -0.3],
+    ['lev', '52W Z', -0.2],
+    ['dealer', '52W Z', 0.2],
+    ['asset', '13W flow', 0.15],
+    ['other', '3Y Z', -0.15],
   ]);
 }
 
-function expandingZ(series: number[]): (number | null)[] {
-  let mean = 0;
-  let m2 = 0;
-  return series.map((v, i) => {
-    const n = i + 1;
-    const delta = v - mean;
-    mean += delta / n;
-    m2 += delta * (v - mean);
-    if (n < 12) return null;
-    const sd = Math.sqrt(m2 / (n - 1));
-    return sd > 0 ? (v - mean) / sd : 0;
-  });
-}
-
-function rollingZSeries(series: number[], window: number): (number | null)[] {
+function rollingZSeries(series: number[], window: number, minLen = Math.min(52, window)): (number | null)[] {
   return series.map((v, i) => {
     const start = Math.max(0, i + 1 - window);
     const w = series.slice(start, i + 1);
-    if (w.length < 12) return null;
+    if (w.length < minLen) return null;
     const mean = w.reduce((a, b) => a + b, 0) / w.length;
     const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
     return sd > 0 ? (v - mean) / sd : 0;
   });
 }
 
+function rollingFlowZ(series: number[], lag = 13, window = 156): (number | null)[] {
+  const chg = series.map((v, i) => (i >= lag ? v - series[i - lag] : null));
+  return chg.map((v, i) => {
+    if (v === null) return null;
+    const w = chg.slice(Math.max(0, i + 1 - window), i + 1).filter((x): x is number => x !== null);
+    if (w.length < 39) return null;
+    const mean = w.reduce((a, b) => a + b, 0) / w.length;
+    const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
+    return sd > 0 ? (v - mean) / sd : 0;
+  });
+}
+
+function rollingStoch(series: (number | null)[], window: number): (number | null)[] {
+  const minValid = Math.floor(window * 0.75);
+  return series.map((v, i) => {
+    if (v === null || i + 1 < minValid) return null;
+    const w = series.slice(Math.max(0, i + 1 - window), i + 1).filter((x): x is number => x !== null);
+    if (w.length < minValid) return null;
+    const lo = Math.min(...w);
+    const hi = Math.max(...w);
+    return hi === lo ? 50 : Math.round(((v - lo) / (hi - lo)) * 1000) / 10;
+  });
+}
+
 export function classifyComposite(val: number, delta4: number | null): CompositePhase {
-  if (val <= -55) return 'Accumulation';
-  if (val >= 55) return 'Distribution';
+  if (val <= -50) return 'Accumulation';
+  if (val >= 50) return 'Distribution';
   if (delta4 !== null) {
-    if (val >= 20 && delta4 <= -15) return 'Unwind';
+    if (val >= 15 && delta4 <= -15) return 'Unwind';
     if (val < 15 && delta4 <= -18) return 'Sell-off';
-    if (val > -55 && val < 55 && delta4 >= 14) return 'Markup';
+    if (val > -50 && val < 50 && delta4 >= 14) return 'Markup';
   }
   return 'Equilibrium';
 }
 
 /**
- * Multi-participant COT pressure oscillator (−100 to +100) using expanding full
- * history (25%) + rolling 3Y (40%) + rolling 1Y (35%) Z-scores of Net % OI,
- * mapped smoothly via tanh so structural OI shifts don't pin the range.
+ * Multi-participant research-backed COT oscillator (−100 to +100) plus its rolling
+ * 52W and 3Y Positioning Cycle oscillators (0–100%). Zero look-ahead bias.
  */
 export function compositeOscillator(m: Market): CompositePoint[] {
   const weights = compositeWeights(m);
   const n = m.rows.length;
-  const compZ: (number | null)[] = Array(n).fill(0);
+  const rawZ: (number | null)[] = Array(n).fill(0);
 
-  for (const { key, weight } of weights) {
-    const s = m.rows.map((r) => netPctOI(r, key));
-    const z1 = rollingZSeries(s, 52);
-    const z3 = rollingZSeries(s, 156);
-    const zAll = expandingZ(s);
+  const pctCache = new Map<string, number[]>();
+  const getPct = (key: string) => {
+    let arr = pctCache.get(key);
+    if (!arr) {
+      arr = m.rows.map((r) => netPctOI(r, key));
+      pctCache.set(key, arr);
+    }
+    return arr;
+  };
+
+  for (const { key, metric, weight } of weights) {
+    const s = getPct(key);
+    const feat =
+      metric === '52W Z'
+        ? rollingZSeries(s, 52, 52)
+        : metric === '3Y Z'
+        ? rollingZSeries(s, 156, 52)
+        : rollingFlowZ(s, 13, 156);
     for (let i = 0; i < n; i++) {
-      if (z1[i] === null || z3[i] === null || zAll[i] === null || compZ[i] === null) {
-        compZ[i] = null;
-      } else {
-        compZ[i] = compZ[i]! + weight * (0.35 * z1[i]! + 0.4 * z3[i]! + 0.25 * zAll[i]!);
-      }
+      if (feat[i] === null || rawZ[i] === null) rawZ[i] = null;
+      else rawZ[i] = rawZ[i]! + weight * feat[i]!;
     }
   }
 
-  const vals = compZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / 1.35) * 1000) / 10));
+  const scale = m.sector === 'Equities' ? 1.25 : m.report === 'disagg' ? 1.1 : 1.15;
+  const vals = rawZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / scale) * 1000) / 10));
+  const cycle52 = rollingStoch(rawZ, 52);
+  const cycle3y = rollingStoch(rawZ, 156);
+
   return vals.map((val, i) => {
-    if (val === null) return { val: null, delta4: null, phase: null };
+    if (val === null) return { val: null, delta4: null, phase: null, cycle52: cycle52[i], cycle3y: cycle3y[i] };
     const prev4 = i >= 4 ? vals[i - 4] : null;
     const delta4 = prev4 === null ? null : Math.round((val - prev4) * 10) / 10;
-    return { val, delta4, phase: classifyComposite(val, delta4) };
+    return {
+      val,
+      delta4,
+      phase: classifyComposite(val, delta4),
+      cycle52: cycle52[i],
+      cycle3y: cycle3y[i],
+    };
   });
 }
 
@@ -311,38 +362,45 @@ export interface Summary {
   specNet: number;
   specPct: number; // % of OI
   specChgPct: number; // WoW change, pp of OI
-  specIndex: number; // 3Y COT index
+  specIndex: number; // 3Y COT index of primary asset-class participant
   specIndex26: number;
   specZ: number;
   hedgerIndex: number;
+  osc: number; // Research-backed Composite COT Oscillator (−100 to +100)
+  oscPhase: CompositePhase;
   signal: Signal;
-  divergence: boolean; // specs and hedgers at opposite extremes
+  divergence: boolean; // primary crowd and hedgers at opposite extremes (disabled on Rates)
   oi: number;
   oiChg: number; // % WoW
 }
 
 export function summarize(m: Market): Summary {
-  const spec = specGroup(m);
+  const primary = primary52WGroup(m);
   const hedger = hedgerGroup(m);
-  const specSeries = m.rows.map((r) => netPctOI(r, spec.key));
+  const primarySeries = m.rows.map((r) => netPctOI(r, primary.key));
   const hedgerSeries = m.rows.map((r) => netPctOI(r, hedger.key));
   const last = m.rows[m.rows.length - 1];
   const prev = m.rows[m.rows.length - 2];
-  const specIndex = cotIndex(specSeries);
+  const specIndex = cotIndex(primarySeries);
   const hedgerIndex = cotIndex(hedgerSeries);
+  const comp = compositeOscillator(m);
+  const lastComp = comp[comp.length - 1];
   return {
     market: m,
     date: last.d,
-    specLabel: spec.label,
-    specNet: net(last, spec.key),
-    specPct: specSeries[specSeries.length - 1],
-    specChgPct: specSeries[specSeries.length - 1] - specSeries[specSeries.length - 2],
+    specLabel: primary.label,
+    specNet: net(last, primary.key),
+    specPct: primarySeries[primarySeries.length - 1],
+    specChgPct: primarySeries[primarySeries.length - 1] - primarySeries[primarySeries.length - 2],
     specIndex,
-    specIndex26: cotIndex(specSeries, 26),
-    specZ: zScore(specSeries),
+    specIndex26: cotIndex(primarySeries, 26),
+    specZ: zScore(primarySeries),
     hedgerIndex,
+    osc: lastComp.val ?? 0,
+    oscPhase: lastComp.phase ?? 'Equilibrium',
     signal: classify(specIndex),
-    divergence: (specIndex >= 80 && hedgerIndex <= 20) || (specIndex <= 20 && hedgerIndex >= 80),
+    divergence:
+      m.sector !== 'Rates' && ((specIndex >= 80 && hedgerIndex <= 20) || (specIndex <= 20 && hedgerIndex >= 80)),
     oi: last.oi,
     oiChg: prev.oi > 0 ? ((last.oi - prev.oi) / prev.oi) * 100 : 0,
   };
