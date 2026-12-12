@@ -51,12 +51,9 @@ export default async function MarketPage({ params }: { params: { id: string } })
   const last = m.rows[m.rows.length - 1];
   const prev = m.rows[m.rows.length - 2];
 
-  const specRolling = rollingIndex(m.rows.map((r) => netPctOI(r, spec.key)));
-  const hedgerRolling = rollingIndex(m.rows.map((r) => netPctOI(r, hedger.key)));
-  const assetRolling =
-    m.report === 'tff' ? rollingIndex(m.rows.map((r) => netPctOI(r, 'asset'))) : null;
   const default52W = primary52WGroup(m);
   const extremes52ByGroup: Record<string, { cot52: number | null; net52: number; low52: number; high52: number }[]> = {};
+  const index3yByGroup: Record<string, (number | null)[]> = {};
   for (const g of groups) {
     extremes52ByGroup[g.key] = rollingExtremes(
       m.rows.map((r) => net(r, g.key)),
@@ -67,17 +64,18 @@ export default async function MarketPage({ params }: { params: { id: string } })
       low52: ex.low,
       high52: ex.high,
     }));
+    index3yByGroup[g.key] = rollingIndex(
+      m.rows.map((r) => netPctOI(r, g.key)),
+      156
+    ).map((v) => (v === null ? null : Math.round(v * 10) / 10));
   }
   const prices = await getPrices(
     m.id,
     m.rows.map((r) => r.d)
   );
-  const points: ChartPoint[] = m.rows.map((r, i) => {
+  const points: ChartPoint[] = m.rows.map((r) => {
     const p: ChartPoint = {
       d: r.d,
-      spec: specRolling[i],
-      hedger: hedgerRolling[i],
-      asset3y: assetRolling ? assetRolling[i] : null,
       price: prices.get(r.d) ?? null,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
@@ -146,13 +144,13 @@ export default async function MarketPage({ params }: { params: { id: string } })
       <Charts
         points={points}
         extremes52ByGroup={extremes52ByGroup}
-        default52WKey={default52W.key}
+        index3yByGroup={index3yByGroup}
+        defaultGroupKey={default52W.key}
         specKey={spec.key}
         hedgerKey={hedger.key}
+        hedgerLabel={hedger.label}
         sector={m.sector}
         groups={groups}
-        specLabel={spec.label}
-        hedgerLabel={hedger.label}
       />
 
       <section className="space-y-3">
