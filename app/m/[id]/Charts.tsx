@@ -32,6 +32,50 @@ export type ChartPoint = {
 type MergedPoint = ChartPoint & Extreme52Point;
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | 'All' | 'Custom';
 type ChartKey = 'net' | 'cot52' | 'cot3y';
+type ZoneKind = 'bull-div' | 'bear-div' | 'flush' | 'crowded-long';
+
+const ZONE_META: Record<ZoneKind, { label: string; color: string; opacity: number }> = {
+  'bull-div': { label: 'Bullish divergence', color: '#10b981', opacity: 0.16 },
+  flush: { label: 'Flush / Crowded short', color: '#22c55e', opacity: 0.11 },
+  'crowded-long': { label: 'Crowded long', color: '#f59e0b', opacity: 0.11 },
+  'bear-div': { label: 'Bearish divergence', color: '#ef4444', opacity: 0.16 },
+};
+
+function buildZones(
+  rows: MergedPoint[],
+  classify: (p: MergedPoint) => ZoneKind | null
+): { x1: string; x2: string; kind: ZoneKind }[] {
+  const zones: { x1: string; x2: string; kind: ZoneKind }[] = [];
+  let cur: { startIdx: number; endIdx: number; kind: ZoneKind } | null = null;
+
+  const flushCur = () => {
+    if (!cur) return;
+    const x1 = rows[cur.startIdx].d;
+    // Expand 1-week extremes by 1 neighbor so Recharts renders a visible box.
+    const endIdx =
+      cur.startIdx === cur.endIdx
+        ? cur.endIdx + 1 < rows.length
+          ? cur.endIdx + 1
+          : cur.endIdx
+        : cur.endIdx;
+    const startIdx =
+      cur.startIdx === endIdx && cur.startIdx > 0 ? cur.startIdx - 1 : cur.startIdx;
+    zones.push({ x1: rows[startIdx].d, x2: rows[endIdx].d, kind: cur.kind });
+    cur = null;
+  };
+
+  for (let i = 0; i < rows.length; i++) {
+    const k = classify(rows[i]);
+    if (k && cur && cur.kind === k) {
+      cur.endIdx = i;
+    } else {
+      flushCur();
+      if (k) cur = { startIdx: i, endIdx: i, kind: k };
+    }
+  }
+  flushCur();
+  return zones;
+}
 
 const RANGES: { label: RangeKey; weeks: number }[] = [
   { label: '3M', weeks: 13 },
@@ -72,6 +116,37 @@ function PriceToggle({ active, onClick, label = 'Price' }: { active: boolean; on
       <span className="h-0.5 w-3 bg-fg" />
       {label}
     </button>
+  );
+}
+
+function ZonesToggle({ active, onClick }: { active: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      title="Highlight COT action zones (flush, crowded long, bullish/bearish divergence)"
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+        active ? 'border-line text-fg' : 'border-transparent text-muted opacity-50 hover:opacity-80'
+      }`}
+    >
+      <span className="inline-block h-2.5 w-2.5 rounded-sm bg-up/40 ring-1 ring-up/60" />
+      Zones
+    </button>
+  );
+}
+
+function ZoneLegend() {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+      {(Object.keys(ZONE_META) as ZoneKind[]).map((k) => (
+        <span key={k} className="flex items-center gap-1.5">
+          <span
+            className="inline-block h-2.5 w-2.5 rounded-sm"
+            style={{ background: ZONE_META[k].color, opacity: 0.45 }}
+          />
+          {ZONE_META[k].label}
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -327,6 +402,11 @@ export default function Charts({
     cot52: true,
     cot3y: true,
   });
+  const [showZones, setShowZones] = useState<Record<ChartKey, boolean>>({
+    net: false,
+    cot52: false,
+    cot3y: false,
+  });
   const [priceScale, setPriceScale] = useState<Record<ChartKey, number>>({
     net: 1,
     cot52: 1,
@@ -364,6 +444,7 @@ export default function Charts({
   const priceCot3y = hasPrice && showPrice.cot3y;
 
   const togglePrice = (k: ChartKey) => setShowPrice((s) => ({ ...s, [k]: !s[k] }));
+  const toggleZones = (k: ChartKey) => setShowZones((s) => ({ ...s, [k]: !s[k] }));
   const toggleAllPrices = () => {
     const next = !allPriceOn;
     setShowPrice({ net: next, cot52: next, cot3y: next });
@@ -472,6 +553,50 @@ export default function Charts({
     return [priceBounds.mid - half, priceBounds.mid + half];
   };
 
+  const zonesNet = useMemo(
+    () =>
+      showZones.net
+        ? buildZones(data, (p) => {
+            if (p.spec !== null && p.hedger !== null && p.spec <= 20 && p.hedger >= 80) return 'bull-div';
+            if (p.spec !== null && p.hedger !== null && p.spec >= 80 && p.hedger <= 20) return 'bear-div';
+            if ((p.cot52 !== null && p.cot52 <= 10) || (p.spec !== null && p.spec <= 10)) return 'flush';
+            if ((p.cot52 !== null && p.cot52 >= 90) || (p.spec !== null && p.spec >= 90)) return 'crowded-long';
+            return null;
+          })
+        : [],
+    [data, showZones.net]
+  );
+
+  const zonesCot52 = useMemo(
+    () =>
+      showZones.cot52
+        ? buildZones(data, (p) => {
+            if (p.cot52 === null) return null;
+            if (p.cot52 <= 10 && p.hedger !== null && p.hedger >= 75) return 'bull-div';
+            if (p.cot52 >= 90 && p.hedger !== null && p.hedger <= 25) return 'bear-div';
+            if (p.cot52 <= 10) return 'flush';
+            if (p.cot52 >= 90) return 'crowded-long';
+            return null;
+          })
+        : [],
+    [data, showZones.cot52]
+  );
+
+  const zonesCot3y = useMemo(
+    () =>
+      showZones.cot3y
+        ? buildZones(data, (p) => {
+            if (p.spec === null) return null;
+            if (p.hedger !== null && p.spec <= 20 && p.hedger >= 80) return 'bull-div';
+            if (p.hedger !== null && p.spec >= 80 && p.hedger <= 20) return 'bear-div';
+            if (p.spec <= 10) return 'flush';
+            if (p.spec >= 90) return 'crowded-long';
+            return null;
+          })
+        : [],
+    [data, showZones.cot3y]
+  );
+
   const latest = mergedPoints[mergedPoints.length - 1];
   const spread52 = latest ? latest.high52 - latest.low52 : 0;
 
@@ -488,6 +613,7 @@ export default function Charts({
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">Net positioning, % of open interest</h2>
           {hasPrice && <PriceToggle active={priceNet} onClick={() => togglePrice('net')} />}
+          <ZonesToggle active={showZones.net} onClick={() => toggleZones('net')} />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {hasPrice && (
@@ -566,6 +692,8 @@ export default function Charts({
         ))}
       </div>
 
+      {showZones.net && <ZoneLegend />}
+
       <ChartFrame
         title="Net positioning, % of open interest"
         heightClass="h-72 sm:h-80"
@@ -597,6 +725,17 @@ export default function Charts({
               />
             )}
             <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeOpacity={0.6} />
+            {zonesNet.map((z, idx) => (
+              <ReferenceArea
+                key={`zn-${idx}`}
+                yAxisId="left"
+                x1={z.x1}
+                x2={z.x2}
+                fill={ZONE_META[z.kind].color}
+                fillOpacity={ZONE_META[z.kind].opacity}
+                ifOverflow="extendDomain"
+              />
+            ))}
             <Tooltip
               {...tooltipStyle}
               formatter={(v: number, name: string) =>
@@ -636,7 +775,10 @@ export default function Charts({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <h2 className="font-semibold">Rolling extremes · 52-week COT Index</h2>
-        {hasPrice && <PriceToggle active={priceCot52} onClick={() => togglePrice('cot52')} />}
+        <div className="flex items-center gap-2">
+          {hasPrice && <PriceToggle active={priceCot52} onClick={() => togglePrice('cot52')} />}
+          <ZonesToggle active={showZones.cot52} onClick={() => toggleZones('cot52')} />
+        </div>
       </div>
       <p className="-mt-2 text-sm text-muted">
         Where {active52Group.label} net contracts (Long − Short) sit within the trailing 52-week high–low range. 0% =
@@ -681,6 +823,7 @@ export default function Charts({
           </div>
         </div>
       )}
+      {showZones.cot52 && <ZoneLegend />}
       <ChartFrame
         title={`Rolling extremes · 52-week COT Index (${active52Group.label})`}
         heightClass="h-60"
@@ -700,7 +843,29 @@ export default function Charts({
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
+            {zonesCot3y.map((z, idx) => (
+              <ReferenceArea
+                key={`z3y-${idx}`}
+                yAxisId="left"
+                x1={z.x1}
+                x2={z.x2}
+                fill={ZONE_META[z.kind].color}
+                fillOpacity={ZONE_META[z.kind].opacity}
+                ifOverflow="extendDomain"
+              />
+            ))}
             <ReferenceLine yAxisId="left" y={50} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
+            {zonesCot52.map((z, idx) => (
+              <ReferenceArea
+                key={`z52-${idx}`}
+                yAxisId="left"
+                x1={z.x1}
+                x2={z.x2}
+                fill={ZONE_META[z.kind].color}
+                fillOpacity={ZONE_META[z.kind].opacity}
+                ifOverflow="extendDomain"
+              />
+            ))}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis
               yAxisId="left"
@@ -778,11 +943,15 @@ export default function Charts({
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
         <h2 className="font-semibold">COT Index, rolling 3-year range</h2>
-        {hasPrice && <PriceToggle active={priceCot3y} onClick={() => togglePrice('cot3y')} />}
+        <div className="flex items-center gap-2">
+          {hasPrice && <PriceToggle active={priceCot3y} onClick={() => togglePrice('cot3y')} />}
+          <ZonesToggle active={showZones.cot3y} onClick={() => toggleZones('cot3y')} />
+        </div>
       </div>
       <p className="-mt-2 text-sm text-muted">
         Where each week&apos;s net % OI sat within the prior 156 weeks. Shaded bands mark the 0–10 and 90–100 extremes.
       </p>
+      {showZones.cot3y && <ZoneLegend />}
       <ChartFrame
         title="COT Index, rolling 3-year range"
         heightClass="h-60"
@@ -802,6 +971,17 @@ export default function Charts({
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
+            {zonesCot3y.map((z, idx) => (
+              <ReferenceArea
+                key={`z3y-${idx}`}
+                yAxisId="left"
+                x1={z.x1}
+                x2={z.x2}
+                fill={ZONE_META[z.kind].color}
+                fillOpacity={ZONE_META[z.kind].opacity}
+                ifOverflow="extendDomain"
+              />
+            ))}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis yAxisId="left" domain={[0, 100]} ticks={[0, 10, 50, 90, 100]} interval={0} width={48} {...axis} />
             {priceCot3y && (
