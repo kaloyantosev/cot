@@ -167,6 +167,133 @@ export function rollingExtremes(series: number[], window = 52): RollingExtreme[]
   });
 }
 
+// ─── Composite Cycle Oscillator (−100 to +100, all-history multi-participant) ─
+
+export type CompositePhase =
+  | 'Accumulation'
+  | 'Sell-off'
+  | 'Markup'
+  | 'Equilibrium'
+  | 'Unwind'
+  | 'Distribution';
+
+export interface CompositeWeight {
+  key: string;
+  label: string;
+  weight: number; // positive = directional crowd, negative = contrarian hedger / basis counterparty
+}
+
+export interface CompositePoint {
+  val: number | null; // −100 (max accumulation) to +100 (max distribution)
+  delta4: number | null; // 4-week flow
+  phase: CompositePhase | null;
+}
+
+/** Major participant weights by asset class (hedgers & Rates basis-trade counterparties inverted). */
+export function compositeWeights(m: Market): CompositeWeight[] {
+  const byKey = new Map(GROUPS[m.report].map((g) => [g.key, g.label]));
+  const pick = (pairs: [string, number][]): CompositeWeight[] =>
+    pairs.map(([key, weight]) => ({ key, label: byKey.get(key) ?? key, weight }));
+
+  if (m.report === 'disagg') {
+    return pick([
+      ['mm', 0.5],
+      ['comm', -0.4],
+      ['other', 0.1],
+    ]);
+  }
+  if (m.sector === 'Rates') {
+    return pick([
+      ['asset', 0.55],
+      ['lev', -0.25],
+      ['other', 0.2],
+    ]);
+  }
+  if (m.sector === 'Equities') {
+    return pick([
+      ['asset', 0.35],
+      ['lev', 0.3],
+      ['dealer', -0.25],
+      ['small', 0.1],
+    ]);
+  }
+  // FX
+  return pick([
+    ['lev', 0.4],
+    ['asset', 0.25],
+    ['dealer', -0.35],
+  ]);
+}
+
+function expandingZ(series: number[]): (number | null)[] {
+  let mean = 0;
+  let m2 = 0;
+  return series.map((v, i) => {
+    const n = i + 1;
+    const delta = v - mean;
+    mean += delta / n;
+    m2 += delta * (v - mean);
+    if (n < 12) return null;
+    const sd = Math.sqrt(m2 / (n - 1));
+    return sd > 0 ? (v - mean) / sd : 0;
+  });
+}
+
+function rollingZSeries(series: number[], window: number): (number | null)[] {
+  return series.map((v, i) => {
+    const start = Math.max(0, i + 1 - window);
+    const w = series.slice(start, i + 1);
+    if (w.length < 12) return null;
+    const mean = w.reduce((a, b) => a + b, 0) / w.length;
+    const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
+    return sd > 0 ? (v - mean) / sd : 0;
+  });
+}
+
+export function classifyComposite(val: number, delta4: number | null): CompositePhase {
+  if (val <= -55) return 'Accumulation';
+  if (val >= 55) return 'Distribution';
+  if (delta4 !== null) {
+    if (val >= 20 && delta4 <= -15) return 'Unwind';
+    if (val < 15 && delta4 <= -18) return 'Sell-off';
+    if (val > -55 && val < 55 && delta4 >= 14) return 'Markup';
+  }
+  return 'Equilibrium';
+}
+
+/**
+ * Multi-participant COT pressure oscillator (−100 to +100) using expanding full
+ * history (25%) + rolling 3Y (40%) + rolling 1Y (35%) Z-scores of Net % OI,
+ * mapped smoothly via tanh so structural OI shifts don't pin the range.
+ */
+export function compositeOscillator(m: Market): CompositePoint[] {
+  const weights = compositeWeights(m);
+  const n = m.rows.length;
+  const compZ: (number | null)[] = Array(n).fill(0);
+
+  for (const { key, weight } of weights) {
+    const s = m.rows.map((r) => netPctOI(r, key));
+    const z1 = rollingZSeries(s, 52);
+    const z3 = rollingZSeries(s, 156);
+    const zAll = expandingZ(s);
+    for (let i = 0; i < n; i++) {
+      if (z1[i] === null || z3[i] === null || zAll[i] === null || compZ[i] === null) {
+        compZ[i] = null;
+      } else {
+        compZ[i] = compZ[i]! + weight * (0.35 * z1[i]! + 0.4 * z3[i]! + 0.25 * zAll[i]!);
+      }
+    }
+  }
+
+  const vals = compZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / 1.35) * 1000) / 10));
+  return vals.map((val, i) => {
+    if (val === null) return { val: null, delta4: null, phase: null };
+    const prev4 = i >= 4 ? vals[i - 4] : null;
+    const delta4 = prev4 === null ? null : Math.round((val - prev4) * 10) / 10;
+    return { val, delta4, phase: classifyComposite(val, delta4) };
+  });
+}
+
 // ─── Signals ─────────────────────────────────────────────────────────────────
 
 export const EXTREME = 90; // index ≥ 90 or ≤ 10 marks a positioning extreme

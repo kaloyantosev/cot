@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { Group } from '@/lib/cot';
+import type { CompositePhase, CompositeWeight, Group } from '@/lib/cot';
 import { fmtInt, fmtPrice, fmtPriceAxis, fmtSigned } from '@/lib/format';
 
 export type Extreme52Point = {
@@ -25,19 +25,23 @@ export type Extreme52Point = {
 export type ChartPoint = {
   d: string;
   price: number | null;
+  osc: number | null;
+  oscDelta4: number | null;
+  oscPhase: CompositePhase | null;
 } & Record<string, number | string | null>;
 
 type ZoneKind = 'bull-div' | 'flush' | 'crowded-short' | 'crowded-long' | 'bear-div';
+type OscZoneKind = Exclude<CompositePhase, 'Equilibrium'>;
 type CycleWindow = '52W' | '3Y';
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | 'All' | 'Custom';
-type ChartKey = 'cycle' | 'net';
+type ChartKey = 'cycle' | 'osc';
 
 type MergedPoint = ChartPoint &
   Extreme52Point & {
     cycleVal: number | null;
     hedgerVal: number | null;
     zoneCycle: ZoneKind | null;
-    zoneNet: ZoneKind | null;
+    zoneOsc: OscZoneKind | null;
   };
 
 const HEDGER_KEYS = new Set(['dealer', 'comm', 'prod', 'swap']);
@@ -74,6 +78,17 @@ const ZONE_META: Record<ZoneKind, { label: string; hedgerLabel: string; color: s
     opacity: 0.17,
   },
 };
+
+const OSC_PHASE_META: Record<CompositePhase, { label: string; color: string; opacity: number }> = {
+  Accumulation: { label: 'Accumulation', color: '#10b981', opacity: 0.17 },
+  'Sell-off': { label: 'Sell-off', color: '#06b6d4', opacity: 0.14 },
+  Markup: { label: 'Markup / Buying', color: '#22c55e', opacity: 0.11 },
+  Equilibrium: { label: 'Equilibrium', color: '#94a3b8', opacity: 0 },
+  Unwind: { label: 'Unwind', color: '#fb923c', opacity: 0.13 },
+  Distribution: { label: 'Distribution', color: '#ef4444', opacity: 0.17 },
+};
+
+const OSC_ZONE_KEYS: OscZoneKind[] = ['Accumulation', 'Sell-off', 'Markup', 'Unwind', 'Distribution'];
 
 function classifyRegime({
   val,
@@ -113,11 +128,11 @@ function classifyRegime({
   return null;
 }
 
-function buildZones(
+function buildZones<K extends string>(
   rows: MergedPoint[],
-  pick: (p: MergedPoint) => ZoneKind | null
-): { x1: string; x2: string; kind: ZoneKind }[] {
-  const runs: { startIdx: number; endIdx: number; kind: ZoneKind }[] = [];
+  pick: (p: MergedPoint) => K | null
+): { x1: string; x2: string; kind: K }[] {
+  const runs: { startIdx: number; endIdx: number; kind: K }[] = [];
   for (let i = 0; i < rows.length; i++) {
     const k = pick(rows[i]);
     const prev = runs[runs.length - 1];
@@ -178,7 +193,7 @@ function ZonesToggle({ active, onClick }: { active: boolean; onClick: () => void
   return (
     <button
       onClick={onClick}
-      title="Highlight COT action zones (flush, crowded short/long, divergence)"
+      title="Highlight action zones on this chart"
       className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
         active ? 'border-line text-fg' : 'border-transparent text-muted opacity-50 hover:opacity-80'
       }`}
@@ -186,23 +201,6 @@ function ZonesToggle({ active, onClick }: { active: boolean; onClick: () => void
       <span className="inline-block h-2.5 w-2.5 rounded-sm bg-up/40 ring-1 ring-up/60" />
       Zones
     </button>
-  );
-}
-
-function ZoneLegend({ isHedger = false, note }: { isHedger?: boolean; note?: string }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-      {(Object.keys(ZONE_META) as ZoneKind[]).map((k) => (
-        <span key={k} className="flex items-center gap-1.5">
-          <span
-            className="inline-block h-2.5 w-2.5 rounded-sm"
-            style={{ background: ZONE_META[k].color, opacity: 0.5 }}
-          />
-          {isHedger ? ZONE_META[k].hedgerLabel : ZONE_META[k].label}
-        </span>
-      ))}
-      {note && <span className="text-muted/80">· {note}</span>}
-    </div>
   );
 }
 
@@ -424,6 +422,7 @@ export default function Charts({
   points,
   extremes52ByGroup,
   index3yByGroup,
+  compositeMeta,
   defaultGroupKey,
   specKey,
   hedgerKey,
@@ -434,6 +433,7 @@ export default function Charts({
   points: ChartPoint[];
   extremes52ByGroup: Record<string, Extreme52Point[]>;
   index3yByGroup: Record<string, (number | null)[]>;
+  compositeMeta: CompositeWeight[];
   defaultGroupKey: string;
   specKey: string;
   hedgerKey: string;
@@ -453,11 +453,9 @@ export default function Charts({
   const [cycleGroupKey, setCycleGroupKey] = useState(defaultGroupKey);
   const [zoom, setZoom] = useState<[number, number] | null>(null);
   const [expanded, setExpanded] = useState<ChartKey | null>(null);
-  const [showPrice, setShowPrice] = useState<Record<ChartKey, boolean>>({ cycle: true, net: true });
-  const [showZones, setShowZones] = useState<Record<ChartKey, boolean>>({ cycle: false, net: false });
-  const [priceScale, setPriceScale] = useState<Record<ChartKey, number>>({ cycle: 1, net: 1 });
-  // Start Net Positioning clean with just the 2 main opposing sides (primary crowd + hedgers).
-  const [on, setOn] = useState<Set<string>>(() => new Set([defaultGroupKey, hedgerKey]));
+  const [showPrice, setShowPrice] = useState<Record<ChartKey, boolean>>({ cycle: true, osc: true });
+  const [showZones, setShowZones] = useState<Record<ChartKey, boolean>>({ cycle: false, osc: false });
+  const [priceScale, setPriceScale] = useState<Record<ChartKey, number>>({ cycle: 1, osc: 1 });
 
   useEffect(() => {
     if (!expanded) return;
@@ -478,7 +476,6 @@ export default function Charts({
   const hedger3y = index3yByGroup[hedgerKey] ?? [];
   const spec52 = extremes52ByGroup[specKey] ?? [];
   const spec3y = index3yByGroup[specKey] ?? [];
-  const primary3y = index3yByGroup[defaultGroupKey] ?? [];
 
   const mergedPoints = useMemo<MergedPoint[]>(() => {
     const is52 = cycleWin === '52W';
@@ -504,19 +501,10 @@ export default function Charts({
         flushDrop: is52 ? 35 : 30,
       });
 
-      // Net Positioning chart uses structural 3Y cycle of the asset's primary group.
-      const netVal = primary3y[i] ?? null;
-      const netPrev4 = i >= 4 ? primary3y[i - 4] ?? null : null;
-      const zoneNet = classifyRegime({
-        val: netVal,
-        prev4: netPrev4,
-        counterpart: hedger3y[i] ?? null,
-        isHedger: false,
-        allowDivergence: !isRates,
-        flushDrop: 30,
-      });
+      const zoneOsc: OscZoneKind | null =
+        p.oscPhase && p.oscPhase !== 'Equilibrium' ? (p.oscPhase as OscZoneKind) : null;
 
-      return { ...p, ...ex, cycleVal, hedgerVal, zoneCycle, zoneNet };
+      return { ...p, ...ex, cycleVal, hedgerVal, zoneCycle, zoneOsc };
     });
   }, [
     points,
@@ -527,7 +515,6 @@ export default function Charts({
     hedger3y,
     spec52,
     spec3y,
-    primary3y,
     activeGroup.key,
     activeIsHedger,
     isRates,
@@ -536,7 +523,7 @@ export default function Charts({
 
   const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
   const priceCycle = hasPrice && showPrice.cycle;
-  const priceNet = hasPrice && showPrice.net;
+  const priceOsc = hasPrice && showPrice.osc;
 
   const togglePrice = (k: ChartKey) => setShowPrice((s) => ({ ...s, [k]: !s[k] }));
   const toggleZones = (k: ChartKey) => setShowZones((s) => ({ ...s, [k]: !s[k] }));
@@ -638,26 +625,24 @@ export default function Charts({
     return [priceBounds.mid - half, priceBounds.mid + half];
   };
 
-  // Strictly isolated zone arrays — each chart renders only its own.
+  // Strictly isolated zone arrays — each chart renders ONLY its own.
   const zonesCycle = useMemo(
     () => (showZones.cycle ? buildZones(data, (p) => p.zoneCycle) : []),
     [data, showZones.cycle]
   );
-  const zonesNet = useMemo(
-    () => (showZones.net ? buildZones(data, (p) => p.zoneNet) : []),
-    [data, showZones.net]
+  const zonesOsc = useMemo(
+    () => (showZones.osc ? buildZones(data, (p) => p.zoneOsc) : []),
+    [data, showZones.osc]
   );
 
   const latest = mergedPoints[mergedPoints.length - 1];
   const spread52 = latest ? latest.high52 - latest.low52 : 0;
-  const currentPhase = latest?.zoneCycle ? ZONE_META[latest.zoneCycle] : null;
+  const currentCyclePhase = latest?.zoneCycle ? ZONE_META[latest.zoneCycle] : null;
+  const currentOscPhase = latest?.oscPhase ? OSC_PHASE_META[latest.oscPhase] : null;
 
-  const toggleGroup = (k: string) =>
-    setOn((s) => {
-      const n = new Set(s);
-      n.has(k) ? n.delete(k) : n.add(k);
-      return n;
-    });
+  const weightSummary = compositeMeta
+    .map((w) => `${w.label} (${w.weight > 0 ? '+' : '−'}${Math.round(Math.abs(w.weight) * 100)}%)`)
+    .join(' · ');
 
   return (
     <section className="space-y-4">
@@ -665,36 +650,34 @@ export default function Charts({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">Positioning Cycle</h2>
-          {currentPhase ? (
+          {currentCyclePhase ? (
             <span
               className="rounded px-2 py-0.5 text-xs font-medium"
-              style={{ background: `${currentPhase.color}22`, color: currentPhase.color }}
+              style={{ background: `${currentCyclePhase.color}22`, color: currentCyclePhase.color }}
             >
-              {activeIsHedger ? currentPhase.hedgerLabel : currentPhase.label}
+              {activeIsHedger ? currentCyclePhase.hedgerLabel : currentCyclePhase.label}
             </span>
           ) : (
             <span className="rounded px-2 py-0.5 text-xs text-muted">Mid-cycle (Neutral)</span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-sm">
-            {RANGES.map((r) => (
-              <button
-                key={r.label}
-                onClick={() => selectRange(r.label)}
-                className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
-              >
-                {r.label}
-              </button>
-            ))}
+        <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-sm">
+          {RANGES.map((r) => (
             <button
-              onClick={() => selectRange('Custom')}
-              className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
+              key={r.label}
+              onClick={() => selectRange(r.label)}
+              className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
             >
-              Custom
+              {r.label}
             </button>
-          </div>
+          ))}
+          <button
+            onClick={() => selectRange('Custom')}
+            className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
+          >
+            Custom
+          </button>
         </div>
       </div>
 
@@ -732,7 +715,7 @@ export default function Charts({
         </div>
       )}
 
-      {/* GRAPH 1: Positioning Cycle (52W | 3Y unified) */}
+      {/* GRAPH 1: Positioning Cycle (52W | 3Y) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
           {groups.map((g) => (
@@ -801,10 +784,20 @@ export default function Charts({
       )}
 
       {showZones.cycle && (
-        <ZoneLegend
-          isHedger={activeIsHedger}
-          note={isRates && activeGroup.key === 'lev' ? 'Caution: Leveraged Funds reflect basis trade on Rates' : undefined}
-        />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+          {(Object.keys(ZONE_META) as ZoneKind[]).map((k) => (
+            <span key={k} className="flex items-center gap-1.5">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-sm"
+                style={{ background: ZONE_META[k].color, opacity: 0.5 }}
+              />
+              {activeIsHedger ? ZONE_META[k].hedgerLabel : ZONE_META[k].label}
+            </span>
+          ))}
+          {isRates && activeGroup.key === 'lev' && (
+            <span className="text-muted/80">· Caution: Leveraged Funds reflect basis trade on Rates</span>
+          )}
+        </div>
       )}
 
       <ChartFrame
@@ -939,96 +932,135 @@ export default function Charts({
         </ResponsiveContainer>
       </ChartFrame>
 
-      {/* GRAPH 2: Net Positioning (% of Open Interest) */}
+      {/* GRAPH 2: Composite COT Oscillator (−100 to +100, all-history multi-participant) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
-        <h2 className="font-semibold">Net Positioning (% of open interest)</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">Composite COT Oscillator</h2>
+          {currentOscPhase && (
+            <span
+              className="rounded px-2 py-0.5 text-xs font-medium"
+              style={{ background: `${currentOscPhase.color}22`, color: currentOscPhase.color }}
+            >
+              {currentOscPhase.label}
+            </span>
+          )}
+          {latest?.osc !== null && latest?.osc !== undefined && (
+            <span className="text-xs font-semibold num text-fg">
+              {fmtSigned(latest.osc, 1)}
+              {latest.oscDelta4 !== null && (
+                <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(latest.oscDelta4, 1)}</span>
+              )}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2">
-          {hasPrice && <PriceToggle active={priceNet} onClick={() => togglePrice('net')} />}
-          <ZonesToggle active={showZones.net} onClick={() => toggleZones('net')} />
+          {hasPrice && <PriceToggle active={priceOsc} onClick={() => togglePrice('osc')} />}
+          <ZonesToggle active={showZones.osc} onClick={() => toggleZones('osc')} />
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
-        {groups.map((g) => (
-          <button
-            key={g.key}
-            onClick={() => toggleGroup(g.key)}
-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
-              on.has(g.key) ? 'border-line' : 'border-transparent opacity-40'
-            }`}
-          >
-            <span className="h-2 w-2 rounded-full" style={{ background: g.color }} />
-            {g.label}
-          </button>
-        ))}
-      </div>
+      <p className="-mt-2 text-xs text-muted">
+        All-history composite (−100 to +100): {weightSummary}. ≤ −55 Accumulation · ≥ +55 Distribution.
+      </p>
 
-      {showZones.net && (
-        <ZoneLegend note={isRates ? 'Rates zones track Asset Managers (basis-trade adjusted)' : undefined} />
+      {showZones.osc && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+          {OSC_ZONE_KEYS.map((k) => (
+            <span key={k} className="flex items-center gap-1.5">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-sm"
+                style={{ background: OSC_PHASE_META[k].color, opacity: 0.55 }}
+              />
+              {OSC_PHASE_META[k].label}
+            </span>
+          ))}
+        </div>
       )}
 
       <ChartFrame
-        title="Net Positioning (% of open interest)"
+        title="Composite COT Oscillator"
         heightClass="h-64 sm:h-72"
-        expanded={expanded === 'net'}
-        onToggleExpand={() => setExpanded((e) => (e === 'net' ? null : 'net'))}
+        expanded={expanded === 'osc'}
+        onToggleExpand={() => setExpanded((e) => (e === 'osc' ? null : 'osc'))}
         isZoomed={zoom !== null}
         onZoom={handleZoom}
         onPan={handlePan}
         onResetZoom={resetZoom}
-        hasPriceAxis={priceNet}
-        priceScaled={priceScale.net !== 1}
-        onScalePrice={(dy) => scalePrice('net', dy)}
-        onResetPriceScale={() => resetPriceScale('net')}
+        hasPriceAxis={priceOsc}
+        priceScaled={priceScale.osc !== 1}
+        onScalePrice={(dy) => scalePrice('osc', dy)}
+        onResetPriceScale={() => resetPriceScale('osc')}
       >
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: priceNet ? 4 : 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceOsc ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
+            <ReferenceArea yAxisId="left" y1={55} y2={100} fill="#ef4444" fillOpacity={0.08} />
+            <ReferenceArea yAxisId="left" y1={-100} y2={-55} fill="#10b981" fillOpacity={0.09} />
+            <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.55} />
+            {showZones.osc &&
+              zonesOsc.map((z, idx) => (
+                <ReferenceArea
+                  key={`zo-${idx}`}
+                  yAxisId="left"
+                  x1={z.x1}
+                  x2={z.x2}
+                  fill={OSC_PHASE_META[z.kind].color}
+                  fillOpacity={OSC_PHASE_META[z.kind].opacity}
+                  ifOverflow="extendDomain"
+                />
+              ))}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
-            <YAxis yAxisId="left" tickFormatter={(v) => `${v}%`} width={48} {...axis} />
-            {priceNet && (
+            <YAxis
+              yAxisId="left"
+              domain={[-100, 100]}
+              ticks={[-100, -55, 0, 55, 100]}
+              interval={0}
+              width={48}
+              {...axis}
+            />
+            {priceOsc && (
               <YAxis
                 yAxisId="right"
                 orientation="right"
-                domain={priceDomainFor('net')}
+                domain={priceDomainFor('osc')}
                 allowDataOverflow
                 tickFormatter={fmtPriceAxis}
                 width={54}
                 {...axis}
               />
             )}
-            <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeOpacity={0.6} />
-            {showZones.net &&
-              zonesNet.map((z, idx) => (
-                <ReferenceArea
-                  key={`zn-${idx}`}
-                  yAxisId="left"
-                  x1={z.x1}
-                  x2={z.x2}
-                  fill={ZONE_META[z.kind].color}
-                  fillOpacity={ZONE_META[z.kind].opacity}
-                  ifOverflow="extendDomain"
-                />
-              ))}
             <Tooltip
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
                 const pt = payload[0].payload as MergedPoint;
+                if (pt.osc === null && pt.price === null) return null;
+                const meta = pt.oscPhase ? OSC_PHASE_META[pt.oscPhase] : null;
                 return (
                   <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
                     <div className="mb-1 text-muted">{label}</div>
-                    {showZones.net && pt.zoneNet && (
-                      <div className="mb-1 font-semibold" style={{ color: ZONE_META[pt.zoneNet].color }}>
-                        {ZONE_META[pt.zoneNet].label}
+                    {meta && (
+                      <div className="mb-1 font-semibold" style={{ color: meta.color }}>
+                        {meta.label}
                       </div>
                     )}
-                    <div className="space-y-0.5 num">
-                      {payload.map((entry) => {
-                        if (typeof entry.value !== 'number') return null;
-                        const isP = entry.name === 'Price';
+                    {pt.osc !== null && (
+                      <div className="font-semibold num" style={{ color: '#38bdf8' }}>
+                        Composite: {fmtSigned(pt.osc, 1)}
+                        {pt.oscDelta4 !== null && (
+                          <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(pt.oscDelta4, 1)}</span>
+                        )}
+                      </div>
+                    )}
+                    {priceOsc && pt.price !== null && (
+                      <div className="font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                    )}
+                    <div className="mt-1 space-y-0.5 num text-muted">
+                      {compositeMeta.map((w) => {
+                        const v = pt[w.key];
+                        if (typeof v !== 'number') return null;
                         return (
-                          <div key={String(entry.dataKey)} style={{ color: isP ? 'rgb(var(--fg))' : entry.color }}>
-                            {entry.name}: {isP ? fmtPrice(entry.value) : `${entry.value > 0 ? '+' : ''}${entry.value.toFixed(1)}%`}
+                          <div key={w.key}>
+                            {w.label}: {fmtSigned(v, 1)}% OI
                           </div>
                         );
                       })}
@@ -1037,21 +1069,17 @@ export default function Charts({
                 );
               }}
             />
-            {groups
-              .filter((g) => on.has(g.key))
-              .map((g) => (
-                <Line
-                  key={g.key}
-                  yAxisId="left"
-                  dataKey={g.key}
-                  name={g.label}
-                  stroke={g.color}
-                  strokeWidth={g.role === 'other' && g.key !== defaultGroupKey ? 1.25 : 2}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              ))}
-            {priceNet && (
+            <Line
+              yAxisId="left"
+              dataKey="osc"
+              name="Composite Oscillator"
+              stroke="#38bdf8"
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
+            {priceOsc && (
               <Line
                 yAxisId="right"
                 dataKey="price"

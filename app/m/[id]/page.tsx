@@ -4,6 +4,8 @@ import type { Metadata } from 'next';
 import {
   CAVEATS,
   GROUPS,
+  compositeOscillator,
+  compositeWeights,
   cotIndex,
   fmtDate,
   fmtInt,
@@ -73,10 +75,16 @@ export default async function MarketPage({ params }: { params: { id: string } })
     m.id,
     m.rows.map((r) => r.d)
   );
-  const points: ChartPoint[] = m.rows.map((r) => {
+  const compSeries = compositeOscillator(m);
+  const compMeta = compositeWeights(m);
+  const points: ChartPoint[] = m.rows.map((r, i) => {
+    const c = compSeries[i];
     const p: ChartPoint = {
       d: r.d,
       price: prices.get(r.d) ?? null,
+      osc: c.val,
+      oscDelta4: c.delta4,
+      oscPhase: c.phase,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;
@@ -145,6 +153,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
         points={points}
         extremes52ByGroup={extremes52ByGroup}
         index3yByGroup={index3yByGroup}
+        compositeMeta={compMeta}
         defaultGroupKey={default52W.key}
         specKey={spec.key}
         hedgerKey={hedger.key}
