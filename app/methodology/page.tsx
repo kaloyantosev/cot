@@ -17,7 +17,8 @@ export default async function Methodology() {
       <p>
         Weekly <em>futures-only</em> Commitments of Traders reports from the CFTC Public Reporting API: the Traders in
         Financial Futures report for equity indices, Treasuries and currencies, and the Disaggregated report for
-        commodities. History starts in January 2016. Markets are matched by CFTC contract code, so renames (crude oil
+        commodities. History starts in June 2006 (the earliest date published by the CFTC for TFF and Disaggregated
+        reports). Markets are matched by CFTC contract code, so renames (crude oil
         and copper in 2022) don&apos;t break the series. A GitHub Action refreshes the data every weekend.
       </p>
       <p>

@@ -26,7 +26,12 @@ export type ChartPoint = {
   price: number | null;
 } & Record<string, number | string | null>;
 
-const RANGES = [
+type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | 'All' | 'Custom';
+type ChartKey = 'net' | 'cot52' | 'cot3y';
+
+const RANGES: { label: RangeKey; weeks: number }[] = [
+  { label: '3M', weeks: 13 },
+  { label: '6M', weeks: 26 },
   { label: '1Y', weeks: 52 },
   { label: '3Y', weeks: 156 },
   { label: '5Y', weeks: 260 },
@@ -50,6 +55,20 @@ const tickDate = (d: string) => {
   return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1]} ${y.slice(2)}`;
 };
 
+function PriceToggle({ active, onClick, label = 'Price' }: { active: boolean; onClick: () => void; label?: string }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+        active ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
+      }`}
+    >
+      <span className="h-0.5 w-3 bg-fg" />
+      {label}
+    </button>
+  );
+}
+
 export default function Charts({
   points,
   groups,
@@ -61,19 +80,43 @@ export default function Charts({
   specLabel: string;
   hedgerLabel: string;
 }) {
-  const [range, setRange] = useState('3Y');
-  const [showPrice, setShowPrice] = useState(true);
+  const minDate = points[0]?.d ?? '';
+  const maxDate = points[points.length - 1]?.d ?? '';
+  const defaultFrom = points[Math.max(0, points.length - 156)]?.d ?? minDate;
+
+  const [range, setRange] = useState<RangeKey>('3Y');
+  const [customFrom, setCustomFrom] = useState(defaultFrom);
+  const [customTo, setCustomTo] = useState(maxDate);
+  const [showPrice, setShowPrice] = useState<Record<ChartKey, boolean>>({
+    net: true,
+    cot52: true,
+    cot3y: true,
+  });
   const [on, setOn] = useState<Set<string>>(
     () => new Set(groups.filter((g) => g.role !== 'other' || g.key === 'asset').map((g) => g.key))
   );
 
   const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
-  const priceOn = hasPrice && showPrice;
+  const allPriceOn = showPrice.net && showPrice.cot52 && showPrice.cot3y;
+  const priceNet = hasPrice && showPrice.net;
+  const priceCot52 = hasPrice && showPrice.cot52;
+  const priceCot3y = hasPrice && showPrice.cot3y;
+
+  const togglePrice = (k: ChartKey) => setShowPrice((s) => ({ ...s, [k]: !s[k] }));
+  const toggleAllPrices = () => {
+    const next = !allPriceOn;
+    setShowPrice({ net: next, cot52: next, cot3y: next });
+  };
 
   const data = useMemo(() => {
+    if (range === 'Custom') {
+      const from = customFrom || minDate;
+      const to = customTo || maxDate;
+      return points.filter((p) => p.d >= from && p.d <= to);
+    }
     const w = RANGES.find((r) => r.label === range)!.weeks;
     return Number.isFinite(w) ? points.slice(-w) : points;
-  }, [points, range]);
+  }, [points, range, customFrom, customTo, minDate, maxDate]);
 
   const latest = points[points.length - 1];
   const spread52 = latest ? latest.high52 - latest.low52 : 0;
@@ -88,19 +131,65 @@ export default function Charts({
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-semibold">Net positioning, % of open interest</h2>
-        <div className="flex rounded-lg border border-line p-0.5 text-sm">
-          {RANGES.map((r) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">Net positioning, % of open interest</h2>
+          {hasPrice && <PriceToggle active={priceNet} onClick={() => togglePrice('net')} />}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {hasPrice && (
+            <PriceToggle
+              active={allPriceOn}
+              onClick={toggleAllPrices}
+              label={allPriceOn ? 'All prices: On' : 'All prices: Off'}
+            />
+          )}
+          <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-sm">
+            {RANGES.map((r) => (
+              <button
+                key={r.label}
+                onClick={() => setRange(r.label)}
+                className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
+              >
+                {r.label}
+              </button>
+            ))}
             <button
-              key={r.label}
-              onClick={() => setRange(r.label)}
-              className={`rounded-md px-3 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
+              onClick={() => setRange('Custom')}
+              className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
             >
-              {r.label}
+              Custom
             </button>
-          ))}
+          </div>
         </div>
       </div>
+
+      {range === 'Custom' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs">
+          <label className="flex items-center gap-1.5 text-muted">
+            From
+            <input
+              type="date"
+              value={customFrom}
+              min={minDate}
+              max={customTo || maxDate}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              className="rounded border border-line bg-bg px-2 py-1 text-fg"
+            />
+          </label>
+          <label className="flex items-center gap-1.5 text-muted">
+            To
+            <input
+              type="date"
+              value={customTo}
+              min={customFrom || minDate}
+              max={maxDate}
+              onChange={(e) => setCustomTo(e.target.value)}
+              className="rounded border border-line bg-bg px-2 py-1 text-fg"
+            />
+          </label>
+          <span className="text-muted">{data.length} weeks shown</span>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-1.5">
         {groups.map((g) => (
@@ -115,26 +204,15 @@ export default function Charts({
             {g.label}
           </button>
         ))}
-        {hasPrice && (
-          <button
-            onClick={() => setShowPrice((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
-              showPrice ? 'border-line' : 'border-transparent opacity-40'
-            }`}
-          >
-            <span className="h-0.5 w-3 bg-fg" />
-            Price (all charts)
-          </button>
-        )}
       </div>
 
       <div className="h-72 rounded-lg border border-line bg-surface p-3 sm:h-80">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceNet ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis yAxisId="left" tickFormatter={(v) => `${v}%`} width={48} {...axis} />
-            {priceOn && (
+            {priceNet && (
               <YAxis
                 yAxisId="right"
                 orientation="right"
@@ -165,7 +243,7 @@ export default function Charts({
                   isAnimationActive={false}
                 />
               ))}
-            {priceOn && (
+            {priceNet && (
               <Line
                 yAxisId="right"
                 dataKey="price"
@@ -182,7 +260,10 @@ export default function Charts({
         </ResponsiveContainer>
       </div>
 
-      <h2 className="pt-2 font-semibold">Rolling extremes · 52-week COT Index</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        <h2 className="font-semibold">Rolling extremes · 52-week COT Index</h2>
+        {hasPrice && <PriceToggle active={priceCot52} onClick={() => togglePrice('cot52')} />}
+      </div>
       <p className="-mt-2 text-sm text-muted">
         Where {specLabel} net contracts (Long − Short) sit within the trailing 52-week high–low range. 0% = 52W max
         short; 100% = 52W max long.
@@ -213,7 +294,7 @@ export default function Charts({
       )}
       <div className="h-56 rounded-lg border border-line bg-surface p-3">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceCot52 ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
@@ -228,7 +309,7 @@ export default function Charts({
               width={48}
               {...axis}
             />
-            {priceOn && (
+            {priceCot52 && (
               <YAxis
                 yAxisId="right"
                 orientation="right"
@@ -251,7 +332,7 @@ export default function Charts({
                         52W COT Index: {pt.cot52.toFixed(1)}%
                       </div>
                     )}
-                    {priceOn && pt.price !== null && (
+                    {priceCot52 && pt.price !== null && (
                       <div className="font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
                     )}
                     {pt.cot52 !== null && (
@@ -275,7 +356,7 @@ export default function Charts({
               isAnimationActive={false}
               connectNulls={false}
             />
-            {priceOn && (
+            {priceCot52 && (
               <Line
                 yAxisId="right"
                 dataKey="price"
@@ -292,19 +373,22 @@ export default function Charts({
         </ResponsiveContainer>
       </div>
 
-      <h2 className="pt-2 font-semibold">COT Index, rolling 3-year range</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        <h2 className="font-semibold">COT Index, rolling 3-year range</h2>
+        {hasPrice && <PriceToggle active={priceCot3y} onClick={() => togglePrice('cot3y')} />}
+      </div>
       <p className="-mt-2 text-sm text-muted">
         Where each week&apos;s net % OI sat within the prior 156 weeks. Shaded bands mark the 0–10 and 90–100 extremes.
       </p>
       <div className="h-56 rounded-lg border border-line bg-surface p-3">
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
+          <LineChart data={data} margin={{ top: 8, right: priceCot3y ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
             <ReferenceArea yAxisId="left" y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
             <ReferenceArea yAxisId="left" y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis yAxisId="left" domain={[0, 100]} ticks={[0, 10, 50, 90, 100]} interval={0} width={48} {...axis} />
-            {priceOn && (
+            {priceCot3y && (
               <YAxis
                 yAxisId="right"
                 orientation="right"
@@ -318,9 +402,27 @@ export default function Charts({
               {...tooltipStyle}
               formatter={(v: number, name: string) => (name === 'Price' ? fmtPrice(v) : Math.round(v))}
             />
-            <Line yAxisId="left" dataKey="spec" name={specLabel} stroke="#f59e0b" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
-            <Line yAxisId="left" dataKey="hedger" name={hedgerLabel} stroke="#a855f7" strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
-            {priceOn && (
+            <Line
+              yAxisId="left"
+              dataKey="spec"
+              name={specLabel}
+              stroke="#f59e0b"
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
+            <Line
+              yAxisId="left"
+              dataKey="hedger"
+              name={hedgerLabel}
+              stroke="#a855f7"
+              strokeWidth={1.25}
+              dot={false}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
+            {priceCot3y && (
               <Line
                 yAxisId="right"
                 dataKey="price"
