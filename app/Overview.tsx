@@ -44,6 +44,20 @@ const PHASE_COLOR: Record<CompositePhase, string> = {
   Distribution: 'text-down',
 };
 
+export function PhaseTag({ phase }: { phase: CompositePhase }) {
+  const cls =
+    phase === 'Accumulation' || phase === 'Markup'
+      ? 'bg-up/10 text-up'
+      : phase === 'Distribution'
+      ? 'bg-down/10 text-down'
+      : phase === 'Sell-off'
+      ? 'bg-cyan-500/10 text-cyan-400'
+      : phase === 'Unwind'
+      ? 'bg-orange-500/10 text-orange-400'
+      : 'text-muted';
+  return <span className={`inline-block whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium ${cls}`}>{phase}</span>;
+}
+
 export function SignalTag({ signal }: { signal: Signal }) {
   const cls =
     signal === 'Crowded long'
@@ -104,7 +118,7 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
                   </button>
                 </th>
               ))}
-              <th className="px-4 py-2.5 font-medium">Signal</th>
+              <th className="px-4 py-2.5 font-medium">Cycle Phase</th>
             </tr>
           </thead>
           <tbody>
@@ -146,7 +160,7 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
                     {fmtSigned(r.osc, 0)}
                   </td>
                   <td className="px-4 py-2">
-                    <SignalTag signal={r.signal} />
+                    <PhaseTag phase={r.oscPhase} />
                   </td>
                 </tr>,
               ];
@@ -155,8 +169,8 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
         </table>
       </div>
       <p className="text-xs text-muted">
-        Crowded = 3-year COT Index ≥ 90 or ≤ 10. ◆ = speculators and hedgers at opposite extremes (≥ 80 vs ≤ 20).
-        Click a market for all trader groups and history.
+        Accumulation = Composite ≤ −50 · Distribution = Composite ≥ +50 (Ehlers 10W denoised multi-participant
+        oscillator). ◆ = primary group and hedgers at opposite 3Y extremes. Click a market for its cycle chart.
       </p>
     </div>
   );

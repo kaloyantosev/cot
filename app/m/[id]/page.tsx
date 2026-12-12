@@ -15,15 +15,12 @@ import {
   longShort,
   net,
   netPctOI,
-  primary52WGroup,
-  rollingExtremes,
-  rollingIndex,
   summarize,
   zScore,
 } from '@/lib/cot';
 import { getPrices } from '@/lib/prices';
 import IndexBar from '../../IndexBar';
-import { SignalTag } from '../../Overview';
+import { PhaseTag } from '../../Overview';
 import Charts, { type ChartPoint } from './Charts';
 
 export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
@@ -51,24 +48,6 @@ export default async function MarketPage({ params }: { params: { id: string } })
   const last = m.rows[m.rows.length - 1];
   const prev = m.rows[m.rows.length - 2];
 
-  const default52W = primary52WGroup(m);
-  const extremes52ByGroup: Record<string, { cot52: number | null; net52: number; low52: number; high52: number }[]> = {};
-  const index3yByGroup: Record<string, (number | null)[]> = {};
-  for (const g of groups) {
-    extremes52ByGroup[g.key] = rollingExtremes(
-      m.rows.map((r) => net(r, g.key)),
-      52
-    ).map((ex) => ({
-      cot52: ex.index === null ? null : Math.round(ex.index * 10) / 10,
-      net52: ex.net,
-      low52: ex.low,
-      high52: ex.high,
-    }));
-    index3yByGroup[g.key] = rollingIndex(
-      m.rows.map((r) => netPctOI(r, g.key)),
-      156
-    ).map((v) => (v === null ? null : Math.round(v * 10) / 10));
-  }
   const prices = await getPrices(
     m.id,
     m.rows.map((r) => r.d)
@@ -83,8 +62,6 @@ export default async function MarketPage({ params }: { params: { id: string } })
       osc: c.val,
       oscDelta4: c.delta4,
       oscPhase: c.phase,
-      cycle52: c.cycle52,
-      cycle3y: c.cycle3y,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;
@@ -116,7 +93,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">{m.name}</h1>
           <span className="font-mono text-sm text-muted">{m.id}</span>
-          <SignalTag signal={s.signal} />
+          <PhaseTag phase={s.oscPhase} />
         </div>
         <p className="text-sm text-muted">
           {m.sector} · CFTC code {m.code} · {m.report === 'tff' ? 'Traders in Financial Futures' : 'Disaggregated'}{' '}
@@ -149,14 +126,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
         </p>
       )}
 
-      <Charts
-        points={points}
-        extremes52ByGroup={extremes52ByGroup}
-        index3yByGroup={index3yByGroup}
-        compositeMeta={compMeta}
-        defaultGroupKey={default52W.key}
-        groups={groups}
-      />
+      <Charts points={points} compositeMeta={compMeta} />
 
       <section className="space-y-3">
         <h2 className="font-semibold">All trader groups · {fmtDate(last.d)}</h2>
