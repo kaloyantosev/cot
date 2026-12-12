@@ -141,6 +141,25 @@ export function rollingIndex(series: number[], window = LOOKBACK): (number | nul
   return series.map((_, i) => (i + 1 < window ? null : cotIndex(series.slice(i + 1 - window, i + 1), window)));
 }
 
+export interface RollingExtreme {
+  net: number;
+  low: number;
+  high: number;
+  index: number | null;
+}
+
+/** Rolling min–max extremes and stochastic COT Index (%) over a trailing window (default 52 weeks). */
+export function rollingExtremes(series: number[], window = 52): RollingExtreme[] {
+  return series.map((v, i) => {
+    const w = series.slice(Math.max(0, i + 1 - window), i + 1);
+    const low = Math.min(...w);
+    const high = Math.max(...w);
+    const index =
+      i + 1 < window ? null : high === low ? 50 : ((v - low) / (high - low)) * 100;
+    return { net: v, low, high, index };
+  });
+}
+
 // ─── Signals ─────────────────────────────────────────────────────────────────
 
 export const EXTREME = 90; // index ≥ 90 or ≤ 10 marks a positioning extreme

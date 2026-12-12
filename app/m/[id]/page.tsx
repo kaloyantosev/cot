@@ -13,6 +13,7 @@ import {
   longShort,
   net,
   netPctOI,
+  rollingExtremes,
   rollingIndex,
   specGroup,
   summarize,
@@ -50,8 +51,21 @@ export default async function MarketPage({ params }: { params: { id: string } })
 
   const specRolling = rollingIndex(m.rows.map((r) => netPctOI(r, spec.key)));
   const hedgerRolling = rollingIndex(m.rows.map((r) => netPctOI(r, hedger.key)));
+  const specExtremes52 = rollingExtremes(
+    m.rows.map((r) => net(r, spec.key)),
+    52
+  );
   const points: ChartPoint[] = m.rows.map((r, i) => {
-    const p: ChartPoint = { d: r.d, spec: specRolling[i], hedger: hedgerRolling[i] };
+    const ex = specExtremes52[i];
+    const p: ChartPoint = {
+      d: r.d,
+      spec: specRolling[i],
+      hedger: hedgerRolling[i],
+      cot52: ex.index === null ? null : Math.round(ex.index * 10) / 10,
+      net52: ex.net,
+      low52: ex.low,
+      high52: ex.high,
+    };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;
   });

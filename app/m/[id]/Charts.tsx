@@ -13,8 +13,17 @@ import {
   YAxis,
 } from 'recharts';
 import type { Group } from '@/lib/cot';
+import { fmtInt, fmtSigned } from '@/lib/format';
 
-export type ChartPoint = { d: string; spec: number | null; hedger: number | null } & Record<string, number | string | null>;
+export type ChartPoint = {
+  d: string;
+  spec: number | null;
+  hedger: number | null;
+  cot52: number | null;
+  net52: number;
+  low52: number;
+  high52: number;
+} & Record<string, number | string | null>;
 
 const RANGES = [
   { label: '1Y', weeks: 52 },
@@ -60,6 +69,9 @@ export default function Charts({
     const w = RANGES.find((r) => r.label === range)!.weeks;
     return Number.isFinite(w) ? points.slice(-w) : points;
   }, [points, range]);
+
+  const latest = points[points.length - 1];
+  const spread52 = latest ? latest.high52 - latest.low52 : 0;
 
   const toggle = (k: string) =>
     setOn((s) => {
@@ -121,6 +133,84 @@ export default function Charts({
                   isAnimationActive={false}
                 />
               ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+
+      <h2 className="pt-2 font-semibold">Rolling extremes · 52-week COT Index</h2>
+      <p className="-mt-2 text-sm text-muted">
+        Where {specLabel} net contracts (Long − Short) sit within the trailing 52-week high–low range. 0% = 52W max
+        short; 100% = 52W max long.
+      </p>
+      {latest && latest.cot52 !== null && (
+        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+          <div className="rounded-lg border border-line bg-surface px-3 py-2">
+            <div className="text-muted">52W COT Index</div>
+            <div className="mt-0.5 text-sm font-semibold num">{latest.cot52.toFixed(1)}%</div>
+          </div>
+          <div className="rounded-lg border border-line bg-surface px-3 py-2">
+            <div className="text-muted">Current Net</div>
+            <div className="mt-0.5 text-sm font-semibold num">{fmtSigned(latest.net52)}</div>
+          </div>
+          <div className="rounded-lg border border-line bg-surface px-3 py-2">
+            <div className="text-muted">52W Low (Max Short)</div>
+            <div className="mt-0.5 text-sm font-semibold num text-down">{fmtSigned(latest.low52)}</div>
+          </div>
+          <div className="rounded-lg border border-line bg-surface px-3 py-2">
+            <div className="text-muted">52W High (Max Long)</div>
+            <div className="mt-0.5 text-sm font-semibold num text-up">{fmtSigned(latest.high52)}</div>
+          </div>
+          <div className="rounded-lg border border-line bg-surface px-3 py-2">
+            <div className="text-muted">1Y Spread</div>
+            <div className="mt-0.5 text-sm font-semibold num">{fmtInt(spread52)}</div>
+          </div>
+        </div>
+      )}
+      <div className="h-56 rounded-lg border border-line bg-surface p-3">
+        <ResponsiveContainer>
+          <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -8 }}>
+            {grid}
+            <ReferenceArea y1={90} y2={100} fill="rgb(var(--up))" fillOpacity={0.08} />
+            <ReferenceArea y1={0} y2={10} fill="rgb(var(--down))" fillOpacity={0.08} />
+            <ReferenceLine y={50} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
+            <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
+            <YAxis
+              domain={[0, 100]}
+              ticks={[0, 10, 50, 90, 100]}
+              tickFormatter={(v) => `${v}%`}
+              interval={0}
+              width={48}
+              {...axis}
+            />
+            <Tooltip
+              content={({ active, payload, label }) => {
+                if (!active || !payload?.length) return null;
+                const pt = payload[0].payload as ChartPoint;
+                if (pt.cot52 === null) return null;
+                return (
+                  <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+                    <div className="mb-1 text-muted">{label}</div>
+                    <div className="font-semibold num" style={{ color: '#f59e0b' }}>
+                      52W COT Index: {pt.cot52.toFixed(1)}%
+                    </div>
+                    <div className="mt-1 space-y-0.5 num text-muted">
+                      <div>Net: {fmtSigned(pt.net52)}</div>
+                      <div>52W High: {fmtSigned(pt.high52)}</div>
+                      <div>52W Low: {fmtSigned(pt.low52)}</div>
+                    </div>
+                  </div>
+                );
+              }}
+            />
+            <Line
+              dataKey="cot52"
+              name={`${specLabel} 52W COT Index`}
+              stroke="#f59e0b"
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
           </LineChart>
         </ResponsiveContainer>
       </div>
