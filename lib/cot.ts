@@ -143,30 +143,6 @@ export function zScore(series: number[], window = LOOKBACK): number {
   return sd > 0 ? (w[w.length - 1] - mean) / sd : 0;
 }
 
-/** Rolling COT Index for every week (needs a full window; earlier weeks are null). */
-export function rollingIndex(series: number[], window = LOOKBACK): (number | null)[] {
-  return series.map((_, i) => (i + 1 < window ? null : cotIndex(series.slice(i + 1 - window, i + 1), window)));
-}
-
-export interface RollingExtreme {
-  net: number;
-  low: number;
-  high: number;
-  index: number | null;
-}
-
-/** Rolling min–max extremes and stochastic COT Index (%) over a trailing window (default 52 weeks). */
-export function rollingExtremes(series: number[], window = 52): RollingExtreme[] {
-  return series.map((v, i) => {
-    const w = series.slice(Math.max(0, i + 1 - window), i + 1);
-    const low = Math.min(...w);
-    const high = Math.max(...w);
-    const index =
-      i + 1 < window ? null : high === low ? 50 : ((v - low) / (high - low)) * 100;
-    return { net: v, low, high, index };
-  });
-}
-
 // ─── Composite Cycle Oscillator (−100 to +100, all-history multi-participant) ─
 
 export type CompositePhase =
@@ -245,9 +221,29 @@ export function compositeWeights(m: Market): CompositeWeight[] {
   ]);
 }
 
-function rollingZSeries(series: number[], window: number, minLen = Math.min(52, window)): (number | null)[] {
+const GAP_BREAK_MS = 60 * 86_400_000; // treat >60-day hiatus (e.g. RTY ICE gap) as a fresh segment
+
+/** Split indices into contiguous runs separated by report gaps > 60 days. */
+function segmentStarts(dates: string[]): number[] {
+  const segStart = Array<number>(dates.length).fill(0);
+  let cur = 0;
+  for (let i = 1; i < dates.length; i++) {
+    if (Date.parse(`${dates[i]}T00:00:00Z`) - Date.parse(`${dates[i - 1]}T00:00:00Z`) > GAP_BREAK_MS) {
+      cur = i;
+    }
+    segStart[i] = cur;
+  }
+  return segStart;
+}
+
+function rollingZSeries(
+  series: number[],
+  segStart: number[],
+  window: number,
+  minLen = Math.min(52, window)
+): (number | null)[] {
   return series.map((v, i) => {
-    const start = Math.max(0, i + 1 - window);
+    const start = Math.max(segStart[i], i + 1 - window);
     const w = series.slice(start, i + 1);
     if (w.length < minLen) return null;
     const mean = w.reduce((a, b) => a + b, 0) / w.length;
@@ -256,11 +252,12 @@ function rollingZSeries(series: number[], window: number, minLen = Math.min(52, 
   });
 }
 
-function rollingFlowZ(series: number[], lag = 13, window = 156): (number | null)[] {
-  const chg = series.map((v, i) => (i >= lag ? v - series[i - lag] : null));
+function rollingFlowZ(series: number[], segStart: number[], lag = 13, window = 156): (number | null)[] {
+  const chg = series.map((v, i) => (i - segStart[i] >= lag ? v - series[i - lag] : null));
   return chg.map((v, i) => {
     if (v === null) return null;
-    const w = chg.slice(Math.max(0, i + 1 - window), i + 1).filter((x): x is number => x !== null);
+    const start = Math.max(segStart[i], i + 1 - window);
+    const w = chg.slice(start, i + 1).filter((x): x is number => x !== null);
     if (w.length < 39) return null;
     const mean = w.reduce((a, b) => a + b, 0) / w.length;
     const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
@@ -272,8 +269,9 @@ function rollingFlowZ(series: number[], lag = 13, window = 156): (number | null)
  * Causal Ehlers 2-pole Butterworth SuperSmoother filter (zero look-ahead).
  * Strips 1–4 week CFTC expiry/rollover noise (−63% fewer whipsaws) while
  * preserving real multi-month market cycles and 20Y forward-return spread.
+ * Resets cleanly across multi-month data hiatuses.
  */
-function superSmoother(series: (number | null)[], period = 10): (number | null)[] {
+function superSmoother(series: (number | null)[], segStart: number[], period = 10): (number | null)[] {
   const a1 = Math.exp((-Math.SQRT2 * Math.PI) / period);
   const b1 = 2 * a1 * Math.cos((Math.SQRT2 * Math.PI) / period);
   const c2 = b1;
@@ -286,6 +284,11 @@ function superSmoother(series: (number | null)[], period = 10): (number | null)[
   let prevV: number | null = null;
 
   for (let i = 0; i < series.length; i++) {
+    if (i > 0 && segStart[i] !== segStart[i - 1]) {
+      f1 = null;
+      f2 = null;
+      prevV = null;
+    }
     const v = series[i];
     if (v === null) continue;
     if (f1 === null || f2 === null || prevV === null) {
@@ -323,6 +326,7 @@ export function classifyComposite(val: number, delta4: number | null): Composite
 export function compositeOscillator(m: Market): CompositePoint[] {
   const weights = compositeWeights(m);
   const n = m.rows.length;
+  const segStart = segmentStarts(m.rows.map((r) => r.d));
   const rawZ: (number | null)[] = Array(n).fill(0);
 
   const pctCache = new Map<string, number[]>();
@@ -339,23 +343,23 @@ export function compositeOscillator(m: Market): CompositePoint[] {
     const s = getPct(key);
     const feat =
       metric === '52W Z'
-        ? rollingZSeries(s, 52, 52)
+        ? rollingZSeries(s, segStart, 52, 52)
         : metric === '3Y Z'
-        ? rollingZSeries(s, 156, 52)
-        : rollingFlowZ(s, 13, 156);
+        ? rollingZSeries(s, segStart, 156, 52)
+        : rollingFlowZ(s, segStart, 13, 156);
     for (let i = 0; i < n; i++) {
       if (feat[i] === null || rawZ[i] === null) rawZ[i] = null;
       else rawZ[i] = rawZ[i]! + weight * feat[i]!;
     }
   }
 
-  const smoothZ = superSmoother(rawZ, 10);
+  const smoothZ = superSmoother(rawZ, segStart, 10);
   const scale = (m.sector === 'Equities' ? 1.25 : m.report === 'disagg' ? 1.1 : 1.15) * 0.85;
   const vals = smoothZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / scale) * 1000) / 10));
 
   return vals.map((val, i) => {
     if (val === null) return { val: null, delta4: null, phase: null };
-    const prev4 = i >= 4 ? vals[i - 4] : null;
+    const prev4 = i - segStart[i] >= 4 ? vals[i - 4] : null;
     const delta4 = prev4 === null ? null : Math.round((val - prev4) * 10) / 10;
     return {
       val,
@@ -366,14 +370,6 @@ export function compositeOscillator(m: Market): CompositePoint[] {
 }
 
 // ─── Signals ─────────────────────────────────────────────────────────────────
-
-export const EXTREME = 90; // index ≥ 90 or ≤ 10 marks a positioning extreme
-
-export function classify(index: number): Signal {
-  if (index >= EXTREME) return 'Crowded long';
-  if (index <= 100 - EXTREME) return 'Crowded short';
-  return 'Neutral';
-}
 
 export interface Summary {
   market: Market;
@@ -386,7 +382,8 @@ export interface Summary {
   specIndex26: number;
   specZ: number;
   hedgerIndex: number;
-  osc: number; // Research-backed Composite COT Oscillator (−100 to +100)
+  osc: number; // Research-backed Market Cycle Oscillator (−100 to +100)
+  oscDelta4: number | null; // 4-week cycle velocity
   oscPhase: CompositePhase;
   signal: Signal;
   divergence: boolean; // primary crowd and hedgers at opposite extremes (disabled on Rates)
@@ -422,6 +419,7 @@ export function summarize(m: Market): Summary {
     specZ: zScore(primarySeries),
     hedgerIndex,
     osc: oscVal,
+    oscDelta4: lastComp.delta4,
     oscPhase,
     signal,
     divergence:
@@ -439,7 +437,7 @@ export const CAVEATS: Record<string, string> = {
   DX: 'The Dollar Index moves inversely to the other currency futures: a crowded long here is a crowded short in EUR, JPY, etc. Open interest is small; prefer the individual currency contracts.',
   ES: 'Dealer shorts largely offset asset-manager longs (index replication, swaps). Leveraged-fund positioning includes relative-value and dividend trades, so equity readings are noisier than in commodities.',
   NQ: 'Equity index COT data includes hedges against cash portfolios; extremes are less reliable as standalone signals than in commodities.',
-  RTY: 'Russell 2000 data begins in Aug 2017 after the contract moved from ICE to CME.',
+  RTY: 'CME Russell 2000 history runs Jun 2006 – Sep 2008 and resumes Aug 2017 after the contract returned from ICE to CME. Filters reset cleanly across the 2008–2017 hiatus.',
   YM: 'Small open interest; positioning can swing on a handful of large traders.',
 };
 

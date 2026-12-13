@@ -55,6 +55,7 @@ const axis = { stroke: 'rgb(var(--muted))', fontSize: 11, tickLine: false, axisL
 const grid = <CartesianGrid stroke="rgb(var(--line))" strokeDasharray="3 3" vertical={false} />;
 
 const tickDate = (d: string) => {
+  if (!d || !d.includes('-')) return '';
   const [y, m] = d.split('-');
   return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1]} ${y.slice(2)}`;
 };
@@ -133,13 +134,45 @@ export default function Charts({
   const insiderOn = hasInsider && showInsider;
 
   const baseData = useMemo(() => {
+    let slice: ChartPoint[];
     if (range === 'Custom') {
       const from = customFrom || minDate;
       const to = customTo || maxDate;
-      return points.filter((p) => p.d >= from && p.d <= to);
+      slice = points.filter((p) => p.d >= from && p.d <= to);
+    } else {
+      const w = RANGES.find((r) => r.label === range)!.weeks;
+      if (!Number.isFinite(w) || !maxDate) {
+        slice = points;
+      } else {
+        const cutoff = new Date(Date.parse(`${maxDate}T00:00:00Z`) - w * 7 * 86_400_000).toISOString().slice(0, 10);
+        slice = points.filter((p) => p.d >= cutoff);
+      }
     }
-    const w = RANGES.find((r) => r.label === range)!.weeks;
-    return Number.isFinite(w) ? points.slice(-w) : points;
+    // Insert a null break marker across multi-month data hiatuses (e.g. RTY 2008–2017 ICE gap)
+    // so lines break cleanly instead of drawing a straight line across missing years.
+    const out: ChartPoint[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      if (
+        i > 0 &&
+        Date.parse(`${slice[i].d}T00:00:00Z`) - Date.parse(`${slice[i - 1].d}T00:00:00Z`) > 60 * 86_400_000
+      ) {
+        out.push({
+          d: '',
+          price: null,
+          osc: null,
+          oscDelta4: null,
+          oscPhase: null,
+          algo: null,
+          insider: null,
+          ctaPct: null,
+          volAlloc: null,
+          insiderBuyPct: null,
+          dixPct: null,
+        });
+      }
+      out.push(slice[i]);
+    }
+    return out;
   }, [points, range, customFrom, customTo, minDate, maxDate]);
 
   const data = useMemo(() => {
@@ -148,6 +181,8 @@ export default function Charts({
     const end = Math.max(start, Math.min(zoom[1], baseData.length - 1));
     return baseData.slice(start, end + 1);
   }, [baseData, zoom]);
+
+  const hasHiatus = useMemo(() => data.some((p) => p.d === ''), [data]);
 
   const handleZoom = useCallback(
     (factor: number, ratio = 0.5) => {
@@ -483,7 +518,7 @@ export default function Charts({
                 strokeWidth={1.5}
                 dot={false}
                 isAnimationActive={false}
-                connectNulls
+                connectNulls={!hasHiatus}
               />
             )}
           </LineChart>

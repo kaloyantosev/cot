@@ -109,10 +109,27 @@ function realizedVol(closes: number[], idx: number, n: number): number | null {
   return Math.sqrt((sq / (rets.length - 1)) * 252);
 }
 
-function zRoll(arr: (number | null)[], window: number, minLen = Math.min(52, window)): (number | null)[] {
+const GAP_BREAK_MS = 60 * DAY_MS;
+
+function segmentStarts(dates: string[]): number[] {
+  const seg = Array<number>(dates.length).fill(0);
+  let cur = 0;
+  for (let i = 1; i < dates.length; i++) {
+    if (Date.parse(`${dates[i]}T00:00:00Z`) - Date.parse(`${dates[i - 1]}T00:00:00Z`) > GAP_BREAK_MS) cur = i;
+    seg[i] = cur;
+  }
+  return seg;
+}
+
+function zRoll(
+  arr: (number | null)[],
+  segStart: number[],
+  window: number,
+  minLen = Math.min(52, window)
+): (number | null)[] {
   return arr.map((v, i) => {
     if (v === null) return null;
-    const s = arr.slice(Math.max(0, i + 1 - window), i + 1).filter((x): x is number => x !== null);
+    const s = arr.slice(Math.max(segStart[i], i + 1 - window), i + 1).filter((x): x is number => x !== null);
     if (s.length < minLen) return null;
     const m = s.reduce((a, b) => a + b, 0) / s.length;
     const sd = Math.sqrt(s.reduce((a, b) => a + (b - m) ** 2, 0) / (s.length - 1));
@@ -120,7 +137,7 @@ function zRoll(arr: (number | null)[], window: number, minLen = Math.min(52, win
   });
 }
 
-function superSmoother(arr: (number | null)[], period: number): (number | null)[] {
+function superSmoother(arr: (number | null)[], segStart: number[], period: number): (number | null)[] {
   const a1 = Math.exp((-Math.SQRT2 * Math.PI) / period);
   const b1 = 2 * a1 * Math.cos((Math.SQRT2 * Math.PI) / period);
   const c2 = b1;
@@ -131,6 +148,11 @@ function superSmoother(arr: (number | null)[], period: number): (number | null)[
   let f2: number | null = null;
   let prev: number | null = null;
   for (let i = 0; i < arr.length; i++) {
+    if (i > 0 && segStart[i] !== segStart[i - 1]) {
+      f1 = null;
+      f2 = null;
+      prev = null;
+    }
     const v = arr[i];
     if (v === null) continue;
     if (f1 === null || f2 === null || prev === null) {
@@ -250,8 +272,9 @@ export async function getEquityFlows(id: string, cotDates: string[]): Promise<Ma
   }
 
   // Algos Oscillator: 55% CTA TSMOM + 35% Vol-Control Z + 10% Dealer Gamma GEX Z (Ehlers 6W SuperSmoother).
-  const volCtrlZ = zRoll(volCtrlArr, 156, 52);
-  const gexZ = zRoll(gexArr, 52, 26);
+  const segStart = segmentStarts(cotDates);
+  const volCtrlZ = zRoll(volCtrlArr, segStart, 156, 52);
+  const gexZ = zRoll(gexArr, segStart, 52, 26);
   const algoRaw = cotDates.map((_, i) => {
     const cta = ctaArr[i];
     const vc = volCtrlZ[i];
@@ -259,15 +282,15 @@ export async function getEquityFlows(id: string, cotDates: string[]): Promise<Ma
     const gx = gexZ[i];
     return gx !== null ? 0.55 * cta * 1.5 + 0.35 * vc + 0.1 * gx : 0.6 * cta * 1.5 + 0.4 * vc;
   });
-  const algoSmooth = superSmoother(algoRaw, 6).map((z) =>
+  const algoSmooth = superSmoother(algoRaw, segStart, 6).map((z) =>
     z === null ? null : Math.round(Math.tanh(z / 1.15) * 1000) / 10
   );
 
   // Insiders Oscillator: SEC Form 4 Open-Market Buy Ratio (6W SuperSmoother, Lakonishok & Lee)
   // + SqueezeMetrics Dark-Pool DIX (8W SuperSmoother). Inverted so heavy buying = negative (Accumulation),
   // heavy selling = positive (Distribution) — matching COT and Algos on the same −100..+100 bands!
-  const secSmooth = superSmoother(secArr, 6);
-  const dixSmooth = superSmoother(dixArr, 8);
+  const secSmooth = superSmoother(secArr, segStart, 6);
+  const dixSmooth = superSmoother(dixArr, segStart, 8);
   const form4Weight = id === 'RTY' ? 0.8 : 0.65;
   const dixWeight = 1 - form4Weight;
 

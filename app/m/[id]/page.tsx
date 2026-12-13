@@ -15,6 +15,7 @@ import {
   longShort,
   net,
   netPctOI,
+  primary52WGroup,
   summarize,
   zScore,
 } from '@/lib/cot';
@@ -22,6 +23,7 @@ import { getPrices } from '@/lib/prices';
 import { EQUITY_INDEX_IDS, getEquityFlows } from '@/lib/equity-flows';
 import IndexBar from '../../IndexBar';
 import { PhaseTag } from '../../Overview';
+import SectorIcon from '../../SectorIcon';
 import Charts, { type ChartPoint } from './Charts';
 
 export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
@@ -44,6 +46,7 @@ export default async function MarketPage({ params }: { params: { id: string } })
   if (!m) notFound();
 
   const s = summarize(m);
+  const primary = primary52WGroup(m);
   const hedger = hedgerGroup(m);
   const groups = GROUPS[m.report];
   const last = m.rows[m.rows.length - 1];
@@ -105,9 +108,10 @@ export default async function MarketPage({ params }: { params: { id: string } })
           <span className="font-mono text-sm text-muted">{m.id}</span>
           <PhaseTag phase={s.oscPhase} />
         </div>
-        <p className="text-sm text-muted">
-          {m.sector} · CFTC code {m.code} · {m.report === 'tff' ? 'Traders in Financial Futures' : 'Disaggregated'}{' '}
-          report · positions as of {fmtDate(last.d)} · {m.rows.length} weeks since {fmtDate(m.rows[0].d)}
+        <p className="flex flex-wrap items-center gap-x-1.5 text-sm text-muted">
+          <SectorIcon sector={m.sector} className="h-3.5 w-3.5" />
+          <span>{m.sector}</span>
+          <span>· CFTC code {m.code} · {m.report === 'tff' ? 'Traders in Financial Futures' : 'Disaggregated'} report · positions as of {fmtDate(last.d)} · {m.rows.length} weeks since {fmtDate(m.rows[0].d)}</span>
         </p>
         {caveat && (
           <p className="rounded-lg border border-line bg-surface px-4 py-3 text-sm">
@@ -123,7 +127,11 @@ export default async function MarketPage({ params }: { params: { id: string } })
           value={`${fmtSigned(s.specPct, 1)}% OI`}
           sub={`${fmtSigned(s.specNet)} contracts`}
         />
-        <Stat label="Composite Oscillator" value={fmtSigned(s.osc, 1)} sub={s.oscPhase} />
+        <Stat
+          label="Market Cycle Oscillator"
+          value={fmtSigned(s.osc, 1)}
+          sub={s.oscDelta4 !== null ? `${s.oscPhase} · Δ4W ${fmtSigned(s.oscDelta4, 1)}` : s.oscPhase}
+        />
         <Stat label="COT Index 3Y" value={Math.round(s.specIndex)} sub={`26W: ${Math.round(s.specIndex26)} · Z ${fmtSigned(s.specZ, 2)}`} />
         <Stat label="Open interest" value={fmtInt(s.oi)} sub={`${fmtSigned(s.oiChg, 1)}% w/w`} />
       </div>
@@ -160,7 +168,10 @@ export default async function MarketPage({ params }: { params: { id: string } })
                   <td className="px-4 py-2">
                     <span className="mr-2 inline-block h-2 w-2 rounded-full" style={{ background: t.g.color }} />
                     {t.g.label}
-                    {t.g.role === 'spec' && <span className="ml-1.5 text-xs text-muted">speculators</span>}
+                    {t.g.key === primary.key && <span className="ml-1.5 text-xs text-muted">primary</span>}
+                    {t.g.key !== primary.key && t.g.role === 'spec' && (
+                      <span className="ml-1.5 text-xs text-muted">leveraged</span>
+                    )}
                     {t.g.role === 'hedger' && <span className="ml-1.5 text-xs text-muted">hedgers</span>}
                   </td>
                   <td className="px-3 py-2 text-right num">{fmtInt(t.long)}</td>

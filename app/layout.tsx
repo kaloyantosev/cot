@@ -8,9 +8,9 @@ const sans = Inter({ subsets: ['latin'], variable: '--font-sans' });
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono' });
 
 export const metadata: Metadata = {
-  title: 'COT Positioning',
+  title: 'COT Positioning Terminal',
   description:
-    'Weekly CFTC Commitments of Traders positioning for 28 liquid futures: net as % of open interest, 3-year COT index, z-scores and crowding extremes.',
+    'Institutional CFTC Commitments of Traders terminal for 28 liquid futures: denoised multi-participant Market Cycle Oscillator, 3Y COT Index, plus Equity Index Algos and SEC Form 4 Insiders overlays.',
 };
 
 // Render on every request so each refresh reads the latest CFTC report.
@@ -22,28 +22,34 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body className="min-h-screen flex flex-col">
         <header className="border-b border-line bg-surface">
-          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-            <Link href="/" className="font-semibold tracking-tight">
-              COT Positioning
-            </Link>
-            <nav className="flex items-center gap-5 text-sm text-muted">
-              <span className="hidden sm:inline num">
-                Positions {fmtDate(data.asOf)} · released {fmtDate(releaseDate(data.asOf))}
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
+            <Link href="/" className="flex items-center gap-2.5 font-semibold tracking-tight">
+              <span className="inline-flex items-center justify-center rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold tracking-wider text-fg">
+                COT
               </span>
-              <Link href="/methodology" className="hover:text-fg">
+              <span className="text-sm">Positioning Terminal</span>
+            </Link>
+            <nav className="flex items-center gap-5 text-xs text-muted">
+              <span className="hidden md:inline-flex items-center gap-2 font-mono num">
+                <span className="h-1.5 w-1.5 rounded-full bg-up" aria-hidden />
+                <span>AS OF {fmtDate(data.asOf)}</span>
+                <span className="text-line">|</span>
+                <span>REL {fmtDate(releaseDate(data.asOf))}</span>
+              </span>
+              <Link href="/methodology" className="font-mono uppercase tracking-wider hover:text-fg">
                 Methodology
               </Link>
             </nav>
           </div>
         </header>
-        <main className="flex-1 mx-auto w-full max-w-[1520px] px-4 sm:px-6 py-7">{children}</main>
+        <main className="flex-1 mx-auto w-full max-w-[1520px] px-4 sm:px-6 py-6">{children}</main>
         <footer className="border-t border-line text-xs text-muted">
-          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 py-5 flex flex-col sm:flex-row gap-2 justify-between">
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-6 py-4 flex flex-col sm:flex-row gap-2 justify-between font-mono text-[11px]">
             <span>
-              Source: CFTC Commitments of Traders (futures only), refreshed weekly. Not investment advice.
+              DATA: CFTC COT (FUTURES ONLY) · SEC EDGAR FORM 4 · SQUEEZEMETRICS · NOT INVESTMENT ADVICE
             </span>
             <a href="https://github.com/kaloyantosev/cot" className="hover:text-fg">
-              GitHub
+              GITHUB
             </a>
           </div>
         </footer>
