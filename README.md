@@ -6,8 +6,8 @@ Institutional Commitments of Traders (COT) market-cycle dashboard for 28 liquid 
 
 ## What it shows
 
-- **Terminal Overview:** asset-class regime strip, sector heat cards, and sortable table of all 28 futures with Net % OI, 1W flow, 3Y & 26W COT Index, 3Y Z-score, and the denoised **Market Cycle Oscillator** (−100 Accumulation to +100 Distribution).
-- **Market Pages (`/m/[id]`):** interactive Ehlers 10W SuperSmoother Market Cycle Oscillator with continuous futures price overlay, 3M–All & custom date ranges, pinch/scroll zoom, and independent vertical price-axis scaling. Equity indices (`ES`, `NQ`, `RTY`, `YM`) include **Algos** (CTA TSMOM + Vol-Control + GEX) and **Insiders** (SEC Form 4 + Dark-Pool DIX) overlays.
+- **Terminal Overview:** asset-class regime strip, sector heat cards, and sortable table of all 28 futures with Net % OI, 1W flow, 3Y & 26W COT Index, 3Y Z-score, and the zero-lag **4W ZLEMA** positioning model (−100 Accumulation to +100 Distribution).
+- **Market Pages (`/m/[id]`):** three separate interactive charts per asset — (1) Capital-Flow Structure & Zero-Lag 4W ZLEMA (plus Algos & Insiders overlays on `ES`, `NQ`, `RTY`, `YM`), (2) unsmoothed Gross Long vs. Gross Short + Hedger Net, and (3) Kang–Rouwenhorst–Tang Effort-vs-Result Divergence + Structural Tailwind — each with continuous futures price overlay, pinch/scroll zoom, and independent vertical price-axis scaling.
 - **Methodology (`/methodology`):** participant definitions, empirical weights, filter design, and caveats.
 
 ## Data

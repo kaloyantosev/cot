@@ -36,7 +36,7 @@ const COLS: { key: SortKey; label: string; title: string }[] = [
   { key: 'specIndex', label: 'COT 3Y', title: 'Primary group net % OI within its 3-year range (0–100)' },
   { key: 'specIndex26', label: '26W', title: 'Same index over the trailing 26 weeks' },
   { key: 'specZ', label: 'Z 3Y', title: 'Standard deviations from the 3-year mean' },
-  { key: 'osc', label: 'Cycle Osc', title: 'Denoised multi-participant Market Cycle Oscillator (−100 Accumulation to +100 Distribution)' },
+  { key: 'osc', label: '4W ZLEMA', title: 'Zero-lag 4W ZLEMA multi-participant positioning (−100 Accumulation to +100 Distribution, 1–2w lag)' },
   { key: 'oscDelta4', label: 'Δ 4W', title: '4-week oscillator velocity' },
 ];
 
@@ -337,8 +337,8 @@ export default function Overview({ rows, sectors }: { rows: OverviewRow[]; secto
       </div>
 
       <p className="font-mono text-[11px] text-muted">
-        CYCLE OSC: ≤ −50 ACCUMULATION · ≥ +50 DISTRIBUTION (EHLERS 10W DENOISED) · 3P = COT + ALGOS + INSIDERS · ◆ =
-        PRIMARY / HEDGER 3Y DIVERGENCE
+        4W ZLEMA: ≤ −50 ACCUMULATION · ≥ +50 DISTRIBUTION (1–2W LAG) · 3P = COT + ALGOS + INSIDERS · ◆ = PRIMARY /
+        HEDGER 3Y DIVERGENCE · CLICK ANY TICKER FOR ALL 3 CHARTS
       </p>
     </div>
   );

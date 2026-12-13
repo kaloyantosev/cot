@@ -21,7 +21,7 @@ export default async function Home() {
         <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1">
             <div className="font-mono text-[11px] uppercase tracking-widest text-muted">
-              CFTC Futures Positioning · Ehlers 10W Denoised Cycle Model
+              CFTC Futures Positioning · Zero-Lag 4W ZLEMA · Gross L/S · KRT Divergence
             </div>
             <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Cross-Asset Market Cycle Monitor</h1>
           </div>

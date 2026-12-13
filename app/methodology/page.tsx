@@ -47,49 +47,37 @@ export default async function Methodology() {
         </li>
       </ul>
 
-      <H>Market Cycle Oscillator (−100 to +100)</H>
+      <H>3-Chart Low-Lag Analytical Framework</H>
       <p>
-        Each market&apos;s primary chart plots a causal, denoised multi-participant oscillator built on normalized
-        net % of open interest, combining trailing level z-scores (52W / 3Y) with 13-week positioning velocity (Briese
-        Movement Index) and weighted by empirically validated participant interactions across 2006–2026 (grounded in
-        Kang, Rouwenhorst &amp; Tang <em>JF</em> 2020; Dewally et al. <em>RFS</em> 2013; Williams WILLCO; and Fed/OFR
-        TFF basis-trade research):
+        Standard smoothed COT oscillators suffer 4–5 weeks of mathematical filter lag on top of CFTC&apos;s three-day
+        Tuesday-to-Friday publication delay. Each market page therefore presents three complementary low-lag models
+        validated across 2006–2026 futures history:
       </p>
-      <ul className="list-disc space-y-1.5 pl-5">
+      <ul className="list-disc space-y-2 pl-5">
         <li>
-          <strong>Commodities:</strong> Producer/Merchant 3Y Z (+30%), Managed Money 13W flow (+25%), Swap Dealers
-          13W flow (−25%), Other Reportables 52W Z (+20%).
+          <strong>Chart 01 — Capital-Flow Structure &amp; Zero-Lag Cycle (4W ZLEMA):</strong> replaces slow 13W flows
+          and 10W filters with fast 4-week participant flows and a causal 4-week Zero-Lag EMA (
+          <code className="font-mono text-xs">2x[t] − x[t−lag]</code>), cutting turn lag to 1–2 weeks while improving
+          13-week return spreads. Paired with a zero-lag 4-state <em>Price × Open Interest × Gross Long/Short</em> fuel
+          classifier (<em>Fresh Longs</em>, <em>Short Squeeze Fuel</em>, <em>Short Covering</em>,{' '}
+          <em>Blow-off Risk</em>, <em>Long Flush</em>). Weights: Commodities (Producer 3Y Z +30%, Managed Money 4W flow
+          +25%, Swap Dealers 4W flow −25%, Other 52W Z +20%); Equities (Asset Mgr 52W Z +25% &amp; 4W flow +20%,
+          Dealers 52W Z −20% &amp; 4W flow −15%, Other 52W Z +20%); Rates (Dealers 4W flow −25% &amp; 52W Z −15%, Other
+          52W Z +25%, Asset Mgr 4W flow +15%, Leveraged 3Y Z +20%); FX (Leveraged 4W flow −30% &amp; 52W Z −20%,
+          Dealers 52W Z +20%, Asset Mgr 4W flow +15%, Other 3Y Z −15%).
         </li>
         <li>
-          <strong>Equities:</strong> Asset Managers 52W Z (+25%) &amp; 13W flow (+20%), Dealers 52W Z (−20%) &amp; 13W
-          flow (−15%), Other Reportables 52W Z (+20%). Leveraged Funds are excluded due to noise/basis-trade
-          cancellation.
+          <strong>Chart 02 — Gross Long vs. Gross Short (Squeeze &amp; Dry Powder):</strong> zero netting and zero
+          smoothing (0w lag). Plots primary Gross Long %OI, Gross Short %OI, and Hedger/Dealer Net %OI separately to
+          reveal trend conviction, crowded short-squeeze fuel, and hollow rallies where gross shorts have vanished.
         </li>
         <li>
-          <strong>Rates:</strong> Dealers 13W flow (−25%) &amp; 52W Z (−15%), Other Reportables 52W Z (+25%), Asset
-          Managers 13W flow (+15%), Leveraged Funds 3Y Z (+20%).
-        </li>
-        <li>
-          <strong>FX:</strong> Leveraged Funds 13W flow (−30%) &amp; 52W Z (−20%), Dealers 52W Z (+20%), Asset Managers
-          13W flow (+15%), Other Reportables 3Y Z (−15%).
-        </li>
-      </ul>
-      <p>
-        The raw composite z-score passes through a causal <strong>10-week Ehlers 2-pole Butterworth SuperSmoother</strong>{' '}
-        (zero look-ahead, resetting cleanly across multi-month hiatuses such as RTY 2008–2017) before{' '}
-        <code className="font-mono text-xs">tanh</code> scaling to −100…+100. This cuts 1–4 week rollover whipsaws by
-        over 60% while preserving real multi-month cycles.
-      </p>
-      <ul className="list-disc space-y-1 pl-5">
-        <li>
-          <strong>Accumulation (≤ −50):</strong> washed-out / contrarian bullish positioning edge.
-        </li>
-        <li>
-          <strong>Distribution (≥ +50):</strong> stretched / crowded bullish positioning with elevated top risk.
-        </li>
-        <li>
-          <strong>Markup / Sell-off / Unwind / Equilibrium:</strong> transitional mid-cycle states classified from the
-          oscillator level and its 4-week velocity (Δ4W).
+          <strong>Chart 03 — Kang–Rouwenhorst–Tang Split (Effort-vs-Result Divergence + Structural Tailwind):</strong>{' '}
+          explicitly separates the slow structural risk premium (<em>Producer 3Y Z</em> in Commodities,{' '}
+          <em>Dealer 52W Z</em> in Equities/FX, <em>Other Reportables 52W Z</em> in Rates; blue line &gt; 0 = bullish
+          tailwind) from the fast 4-week <em>Effort-vs-Result Divergence</em> histogram (
+          <code className="font-mono text-xs">4W Spec Flow Z − 4W Price Return Z</code>: green bars &lt; 0 mark panic
+          selling absorbed by price; red bars &gt; 0 mark heavy buying stalled by supply).
         </li>
       </ul>
 

@@ -10,7 +10,7 @@ const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono' });
 export const metadata: Metadata = {
   title: 'COT Positioning Terminal',
   description:
-    'Institutional CFTC Commitments of Traders terminal for 28 liquid futures: denoised multi-participant Market Cycle Oscillator, 3Y COT Index, plus Equity Index Algos and SEC Form 4 Insiders overlays.',
+    'Institutional CFTC Commitments of Traders terminal for 28 liquid futures: Zero-Lag 4W ZLEMA + Capital-Flow Fuel, Gross Long vs. Gross Short, Kang-Rouwenhorst-Tang Effort-vs-Result Divergence, plus Equity Index Algos and SEC Form 4 Insiders.',
 };
 
 // Render on every request so each refresh reads the latest CFTC report.

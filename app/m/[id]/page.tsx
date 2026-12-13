@@ -4,7 +4,7 @@ import type { Metadata } from 'next';
 import {
   CAVEATS,
   GROUPS,
-  compositeOscillator,
+  buildMarketStructure,
   compositeWeights,
   cotIndex,
   fmtDate,
@@ -16,6 +16,7 @@ import {
   net,
   netPctOI,
   primary52WGroup,
+  structuralFactorMeta,
   summarize,
   zScore,
 } from '@/lib/cot';
@@ -58,23 +59,37 @@ export default async function MarketPage({ params }: { params: { id: string } })
     getPrices(m.id, dates),
     isEquityIndex ? getEquityFlows(m.id, dates) : Promise.resolve(null),
   ]);
-  const compSeries = compositeOscillator(m);
+  const structure = buildMarketStructure(m, prices);
   const compMeta = compositeWeights(m);
+  const structMeta = structuralFactorMeta(m);
+  const lastStruct = structure[structure.length - 1];
   const points: ChartPoint[] = m.rows.map((r, i) => {
-    const c = compSeries[i];
+    const st = structure[i];
     const ef = eqFlows?.get(r.d);
     const p: ChartPoint = {
       d: r.d,
       price: prices.get(r.d) ?? null,
-      osc: c.val,
-      oscDelta4: c.delta4,
-      oscPhase: c.phase,
+      osc: st.osc,
+      oscDelta4: st.oscDelta4,
+      oscPhase: st.oscPhase,
+      fuel: st.fuel,
+      oiChg4Pct: st.oiChg4Pct,
       algo: ef?.algo ?? null,
       insider: ef?.insider ?? null,
       ctaPct: ef?.ctaPct ?? null,
       volAlloc: ef?.volAlloc ?? null,
       insiderBuyPct: ef?.insiderBuyPct ?? null,
       dixPct: ef?.dixPct ?? null,
+      grossLongPct: st.grossLongPct,
+      grossShortPct: st.grossShortPct,
+      grossLong: st.grossLong,
+      grossShort: st.grossShort,
+      lsRatio: st.lsRatio,
+      hedgerNetPct: st.hedgerNetPct,
+      grossLongZ: st.grossLongZ,
+      grossShortZ: st.grossShortZ,
+      krtStructZ: st.krtStructZ,
+      effortDivZ: st.effortDivZ,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;
@@ -125,15 +140,19 @@ export default async function MarketPage({ params }: { params: { id: string } })
         <Stat
           label={`${s.specLabel} net`}
           value={`${fmtSigned(s.specPct, 1)}% OI`}
-          sub={`${fmtSigned(s.specNet)} contracts`}
+          sub={`${fmtSigned(s.specNet)} · L/S ${lastStruct.lsRatio !== null ? `${lastStruct.lsRatio.toFixed(2)}×` : '—'}`}
         />
         <Stat
-          label="Market Cycle Oscillator"
+          label="Zero-Lag Cycle (4W ZLEMA)"
           value={fmtSigned(s.osc, 1)}
-          sub={s.oscDelta4 !== null ? `${s.oscPhase} · Δ4W ${fmtSigned(s.oscDelta4, 1)}` : s.oscPhase}
+          sub={`${s.oscPhase} · ${lastStruct.fuel}`}
         />
         <Stat label="COT Index 3Y" value={Math.round(s.specIndex)} sub={`26W: ${Math.round(s.specIndex26)} · Z ${fmtSigned(s.specZ, 2)}`} />
-        <Stat label="Open interest" value={fmtInt(s.oi)} sub={`${fmtSigned(s.oiChg, 1)}% w/w`} />
+        <Stat
+          label="Open interest"
+          value={fmtInt(s.oi)}
+          sub={`${fmtSigned(s.oiChg, 1)}% w/w${lastStruct.oiChg4Pct !== null ? ` · ${fmtSigned(lastStruct.oiChg4Pct, 1)}% 4w` : ''}`}
+        />
       </div>
 
       {s.divergence && (
@@ -144,7 +163,13 @@ export default async function MarketPage({ params }: { params: { id: string } })
         </p>
       )}
 
-      <Charts points={points} compositeMeta={compMeta} />
+      <Charts
+        points={points}
+        compositeMeta={compMeta}
+        primaryLabel={primary.label}
+        hedgerLabel={hedger.label}
+        structMeta={structMeta}
+      />
 
       <section className="space-y-3">
         <h2 className="font-semibold">All trader groups · {fmtDate(last.d)}</h2>

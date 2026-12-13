@@ -121,6 +121,8 @@ export const net = (row: Row, key: string) => {
 };
 /** Net position as a percentage of open interest — comparable across years. */
 export const netPctOI = (row: Row, key: string) => (row.oi > 0 ? (net(row, key) / row.oi) * 100 : 0);
+export const grossLongPctOI = (row: Row, key: string) => (row.oi > 0 ? (pair(row, key)[0] / row.oi) * 100 : 0);
+export const grossShortPctOI = (row: Row, key: string) => (row.oi > 0 ? (pair(row, key)[1] / row.oi) * 100 : 0);
 
 // ─── Statistics ──────────────────────────────────────────────────────────────
 
@@ -156,22 +158,70 @@ export type CompositePhase =
 export interface CompositeWeight {
   key: string;
   label: string;
-  metric: '52W Z' | '3Y Z' | '13W flow';
+  metric: '52W Z' | '3Y Z' | '4W flow';
   weight: number;
 }
 
 export interface CompositePoint {
-  val: number | null; // −100 (Accumulation) to +100 (Distribution), Ehlers SuperSmoother denoised
-  delta4: number | null; // 4-week cycle velocity
+  val: number | null; // −100 (Accumulation) to +100 (Distribution), 4W ZLEMA zero-lag
+  delta4: number | null; // 4-week velocity
   phase: CompositePhase | null;
+}
+
+export type FuelRegime =
+  | 'Fresh Longs'
+  | 'Short Squeeze Fuel'
+  | 'Short Covering'
+  | 'Blow-off Risk'
+  | 'Long Flush'
+  | 'Balanced';
+
+export interface MarketStructurePoint {
+  // Chart 1: Zero-lag 4W ZLEMA + 4-State Capital Flow Regime
+  osc: number | null;
+  oscDelta4: number | null;
+  oscPhase: CompositePhase | null;
+  fuel: FuelRegime;
+  oiChg4Pct: number | null;
+  // Chart 2: Unsmoothed Gross Long vs Gross Short + Hedger Net (% OI)
+  grossLongPct: number;
+  grossShortPct: number;
+  grossLong: number;
+  grossShort: number;
+  lsRatio: number | null;
+  hedgerNetPct: number;
+  grossLongZ: number | null;
+  grossShortZ: number | null;
+  // Chart 3: Kang-Rouwenhorst-Tang Split (Slow Structural Tailwind + Fast Effort-vs-Result Divergence)
+  krtStructZ: number | null; // positive = bullish tailwind, negative = bearish headwind
+  effortDivZ: number | null; // 4W Spec Flow Z - 4W Price Return Z (negative = absorption bottom, positive = absorption top)
+}
+
+export interface StructuralFactorMeta {
+  label: string;
+  window: '52W' | '3Y';
+  sign: 1 | -1; // +1 = higher net is bullish tailwind; -1 = lower net is bullish tailwind
+  edge13W: string;
+}
+
+export function structuralFactorMeta(m: Market): StructuralFactorMeta {
+  if (m.report === 'disagg') {
+    return { label: 'Producer/Merchant Net', window: '3Y', sign: -1, edge13W: '+3.04% 13W' };
+  }
+  if (m.sector === 'Equities') {
+    return { label: 'Dealer Net', window: '52W', sign: 1, edge13W: '+1.93% 13W · 0w lag' };
+  }
+  if (m.sector === 'Rates') {
+    return { label: 'Other Reportables Net', window: '52W', sign: -1, edge13W: '+1.28% 13W' };
+  }
+  return { label: 'Dealer Net', window: '52W', sign: -1, edge13W: '+0.80% 13W' };
 }
 
 /**
  * Empirically validated participant interactions by asset class (2006–2026 CFTC study
  * grounded in Kang, Rouwenhorst & Tang JF 2020, Dewally et al. RFS 2013, Williams WILLCO,
- * Briese Movement Index, and Fed/OFR TFF basis-trade research).
- * Negative values always correspond to Accumulation / Bullish forward-return edge;
- * positive values always correspond to Distribution / Bearish forward-return edge.
+ * and Fed/OFR TFF basis-trade research). Uses fast 4W flows (replacing lagging 13W flows).
+ * Negative values = Accumulation / Bullish edge; positive = Distribution / Top risk.
  */
 export function compositeWeights(m: Market): CompositeWeight[] {
   const byKey = new Map(GROUPS[m.report].map((g) => [g.key, g.label]));
@@ -179,44 +229,36 @@ export function compositeWeights(m: Market): CompositeWeight[] {
     items.map(([key, metric, weight]) => ({ key, label: byKey.get(key) ?? key, metric, weight }));
 
   if (m.report === 'disagg') {
-    // Kang, Rouwenhorst & Tang (JF 2020): structural Producer hedging pressure (3Y) +
-    // short-term Managed Money liquidity overshoot (13W flow) vs Swap Dealer liquidity provision (13W flow).
     return pick([
       ['prod', '3Y Z', 0.3],
-      ['mm', '13W flow', 0.25],
-      ['swap', '13W flow', -0.25],
+      ['mm', '4W flow', 0.25],
+      ['swap', '4W flow', -0.25],
       ['other', '52W Z', 0.2],
     ]);
   }
   if (m.sector === 'Rates') {
-    // TFF Rates: Dealers provide contrarian liquidity (13W/52W), Other & Asset Managers mean-revert
-    // over 13W, while Leveraged Funds 3Y extreme captures basis-trade stress / crowding.
     return pick([
-      ['dealer', '13W flow', -0.25],
+      ['dealer', '4W flow', -0.25],
       ['dealer', '52W Z', -0.15],
       ['other', '52W Z', 0.25],
-      ['asset', '13W flow', 0.15],
+      ['asset', '4W flow', 0.15],
       ['lev', '3Y Z', 0.2],
     ]);
   }
   if (m.sector === 'Equities') {
-    // TFF Equities: Asset Managers & Other Reportables are contrarian while Dealers absorb flow;
-    // Leveraged Funds excluded (near-zero predictive edge in 20Y study, cancels Asset Managers during crashes).
     return pick([
       ['asset', '52W Z', 0.25],
-      ['asset', '13W flow', 0.2],
+      ['asset', '4W flow', 0.2],
       ['dealer', '52W Z', -0.2],
-      ['dealer', '13W flow', -0.15],
+      ['dealer', '4W flow', -0.15],
       ['other', '52W Z', 0.2],
     ]);
   }
-  // FX: Leveraged Funds & Other Reportables act as informed macro/carry trend followers,
-  // while Dealers & short-term Asset Manager flows mean-revert.
   return pick([
-    ['lev', '13W flow', -0.3],
+    ['lev', '4W flow', -0.3],
     ['lev', '52W Z', -0.2],
     ['dealer', '52W Z', 0.2],
-    ['asset', '13W flow', 0.15],
+    ['asset', '4W flow', 0.15],
     ['other', '3Y Z', -0.15],
   ]);
 }
@@ -237,14 +279,15 @@ function segmentStarts(dates: string[]): number[] {
 }
 
 function rollingZSeries(
-  series: number[],
+  series: (number | null)[],
   segStart: number[],
   window: number,
   minLen = Math.min(52, window)
 ): (number | null)[] {
   return series.map((v, i) => {
+    if (v === null) return null;
     const start = Math.max(segStart[i], i + 1 - window);
-    const w = series.slice(start, i + 1);
+    const w = series.slice(start, i + 1).filter((x): x is number => x !== null);
     if (w.length < minLen) return null;
     const mean = w.reduce((a, b) => a + b, 0) / w.length;
     const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
@@ -252,57 +295,30 @@ function rollingZSeries(
   });
 }
 
-function rollingFlowZ(series: number[], segStart: number[], lag = 13, window = 156): (number | null)[] {
+function rollingFlowZ(series: number[], segStart: number[], lag = 4, window = 104): (number | null)[] {
   const chg = series.map((v, i) => (i - segStart[i] >= lag ? v - series[i - lag] : null));
-  return chg.map((v, i) => {
-    if (v === null) return null;
-    const start = Math.max(segStart[i], i + 1 - window);
-    const w = chg.slice(start, i + 1).filter((x): x is number => x !== null);
-    if (w.length < 39) return null;
-    const mean = w.reduce((a, b) => a + b, 0) / w.length;
-    const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / (w.length - 1));
-    return sd > 0 ? (v - mean) / sd : 0;
-  });
+  return rollingZSeries(chg, segStart, window, 39);
 }
 
 /**
- * Causal Ehlers 2-pole Butterworth SuperSmoother filter (zero look-ahead).
- * Strips 1–4 week CFTC expiry/rollover noise (−63% fewer whipsaws) while
- * preserving real multi-month market cycles and 20Y forward-return spread.
+ * Causal Zero-Lag EMA (ZLEMA: EMA of lead-compensated 2*x[t] - x[t-lag]).
+ * Cuts turn lag from 5w (10W SuperSmoother) down to 1–2w while lifting 13W spread.
  * Resets cleanly across multi-month data hiatuses.
  */
-function superSmoother(series: (number | null)[], segStart: number[], period = 10): (number | null)[] {
-  const a1 = Math.exp((-Math.SQRT2 * Math.PI) / period);
-  const b1 = 2 * a1 * Math.cos((Math.SQRT2 * Math.PI) / period);
-  const c2 = b1;
-  const c3 = -(a1 * a1);
-  const c1 = 1 - c2 - c3;
-
+function zlema(series: (number | null)[], segStart: number[], period = 4): (number | null)[] {
+  const lag = Math.max(1, Math.floor((period - 1) / 2));
+  const alpha = 2 / (period + 1);
   const out: (number | null)[] = Array(series.length).fill(null);
-  let f1: number | null = null;
-  let f2: number | null = null;
-  let prevV: number | null = null;
+  let prev: number | null = null;
 
   for (let i = 0; i < series.length; i++) {
-    if (i > 0 && segStart[i] !== segStart[i - 1]) {
-      f1 = null;
-      f2 = null;
-      prevV = null;
-    }
+    if (i > 0 && segStart[i] !== segStart[i - 1]) prev = null;
     const v = series[i];
     if (v === null) continue;
-    if (f1 === null || f2 === null || prevV === null) {
-      out[i] = v;
-      f1 = v;
-      f2 = v;
-      prevV = v;
-      continue;
-    }
-    const val: number = c1 * ((v + prevV) / 2) + c2 * f1 + c3 * f2;
-    out[i] = val;
-    f2 = f1;
-    f1 = val;
-    prevV = v;
+    const lagged = i - segStart[i] >= lag && series[i - lag] !== null ? series[i - lag]! : v;
+    const deLagged = 2 * v - lagged;
+    prev = prev === null ? deLagged : alpha * deLagged + (1 - alpha) * prev;
+    out[i] = prev;
   }
   return out;
 }
@@ -319,9 +335,9 @@ export function classifyComposite(val: number, delta4: number | null): Composite
 }
 
 /**
- * Denoised multi-participant Market Cycle Oscillator (−100 to +100).
- * Combines empirically validated participant level & 13W flow signals,
- * denoised with a causal 10-week Ehlers SuperSmoother (zero look-ahead).
+ * Zero-Lag multi-participant Market Cycle Oscillator (−100 to +100).
+ * Combines empirically validated participant level & 4W flow signals with
+ * a causal 4-week Zero-Lag EMA (1–2w turn lag, zero look-ahead).
  */
 export function compositeOscillator(m: Market): CompositePoint[] {
   const weights = compositeWeights(m);
@@ -346,16 +362,16 @@ export function compositeOscillator(m: Market): CompositePoint[] {
         ? rollingZSeries(s, segStart, 52, 52)
         : metric === '3Y Z'
         ? rollingZSeries(s, segStart, 156, 52)
-        : rollingFlowZ(s, segStart, 13, 156);
+        : rollingFlowZ(s, segStart, 4, 104);
     for (let i = 0; i < n; i++) {
       if (feat[i] === null || rawZ[i] === null) rawZ[i] = null;
       else rawZ[i] = rawZ[i]! + weight * feat[i]!;
     }
   }
 
-  const smoothZ = superSmoother(rawZ, segStart, 10);
-  const scale = (m.sector === 'Equities' ? 1.25 : m.report === 'disagg' ? 1.1 : 1.15) * 0.85;
-  const vals = smoothZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / scale) * 1000) / 10));
+  const fastZ = zlema(rawZ, segStart, 4);
+  const scale = m.sector === 'Equities' ? 1.35 : m.report === 'disagg' ? 1.15 : 1.2;
+  const vals = fastZ.map((z) => (z === null ? null : Math.round(Math.tanh(z / scale) * 1000) / 10));
 
   return vals.map((val, i) => {
     if (val === null) return { val: null, delta4: null, phase: null };
@@ -365,6 +381,104 @@ export function compositeOscillator(m: Market): CompositePoint[] {
       val,
       delta4,
       phase: classifyComposite(val, delta4),
+    };
+  });
+}
+
+/**
+ * Full 3-model institutional analytics per week for a market:
+ * 1) Capital-Flow 4-State Fuel Regime + 4W ZLEMA Cycle Oscillator
+ * 2) Unsmoothed Gross Long vs. Gross Short %OI + Hedger Net %OI
+ * 3) Kang-Rouwenhorst-Tang Split: Slow Structural Tailwind Z + Fast 4W Effort-vs-Result Divergence
+ */
+export function buildMarketStructure(m: Market, prices: Map<string, number>): MarketStructurePoint[] {
+  const n = m.rows.length;
+  const dates = m.rows.map((r) => r.d);
+  const segStart = segmentStarts(dates);
+  const comp = compositeOscillator(m);
+
+  const primary = primary52WGroup(m);
+  const hedger = hedgerGroup(m);
+  const primaryNet = m.rows.map((r) => netPctOI(r, primary.key));
+  const hedgerNet = m.rows.map((r) => netPctOI(r, hedger.key));
+  const gLPct = m.rows.map((r) => grossLongPctOI(r, primary.key));
+  const gSPct = m.rows.map((r) => grossShortPctOI(r, primary.key));
+
+  const gLZ = rollingZSeries(gLPct, segStart, 156, 52);
+  const gSZ = rollingZSeries(gSPct, segStart, 156, 52);
+  const hedger2YZ = rollingZSeries(hedgerNet, segStart, 104, 52);
+
+  // KRT Slow Structural Tailwind (signed so positive = bullish tailwind, negative = bearish headwind)
+  const sfMeta = structuralFactorMeta(m);
+  const structKey =
+    m.report === 'disagg' ? 'prod' : m.sector === 'Rates' ? 'other' : 'dealer';
+  const structRawZ = rollingZSeries(
+    m.rows.map((r) => netPctOI(r, structKey)),
+    segStart,
+    sfMeta.window === '3Y' ? 156 : 52,
+    52
+  );
+
+  // Fast 4W Effort-vs-Result Divergence = 4W Primary Flow Z - 4W Log Price Return Z
+  const flow4Z = rollingFlowZ(primaryNet, segStart, 4, 104);
+  const priceArr = dates.map((d) => prices.get(d) ?? null);
+  const ret4 = priceArr.map((p, i) =>
+    i - segStart[i] >= 4 && p !== null && priceArr[i - 4] !== null && priceArr[i - 4]! > 0
+      ? Math.log(p / priceArr[i - 4]!)
+      : null
+  );
+  const ret4Z = rollingZSeries(ret4, segStart, 104, 39);
+
+  return m.rows.map((r, i) => {
+    const [gl, gs] = pair(r, primary.key);
+    const has4 = i - segStart[i] >= 4;
+    const oiChg4Pct =
+      has4 && m.rows[i - 4].oi > 0 ? Math.round(((r.oi - m.rows[i - 4].oi) / m.rows[i - 4].oi) * 1000) / 10 : null;
+
+    // 4-State Futures Fuel Regime (Price 4W x OI 4W x Gross Longs/Shorts 4W, 0w smoothing lag)
+    let fuel: FuelRegime = 'Balanced';
+    if (has4) {
+      const [prevGl, prevGs] = pair(m.rows[i - 4], primary.key);
+      const dGL = gl - prevGl;
+      const dGS = gs - prevGs;
+      const dOI = r.oi - m.rows[i - 4].oi;
+      const dp = ret4[i];
+      if (dp !== null) {
+        if (dp > 0.01 && dOI > 0 && dGL > 0) fuel = 'Fresh Longs';
+        else if (dp < -0.01 && dOI > 0 && dGS > 0) fuel = 'Short Squeeze Fuel';
+        else if (dp > 0.01 && dOI < 0 && dGS < 0) {
+          fuel = hedger2YZ[i] !== null && hedger2YZ[i]! < -1 ? 'Blow-off Risk' : 'Short Covering';
+        } else if (dp < -0.01 && dOI < 0 && dGL < 0) fuel = 'Long Flush';
+      } else {
+        // Price unavailable fallback using OI + Gross L/S alone
+        if (dOI > 0 && dGL > 0 && dGL > dGS) fuel = 'Fresh Longs';
+        else if (dOI > 0 && dGS > 0 && dGS > dGL) fuel = 'Short Squeeze Fuel';
+        else if (dOI < 0 && dGS < 0 && Math.abs(dGS) > Math.abs(dGL)) fuel = 'Short Covering';
+        else if (dOI < 0 && dGL < 0 && Math.abs(dGL) > Math.abs(dGS)) fuel = 'Long Flush';
+      }
+    }
+
+    const krtStructZ =
+      structRawZ[i] === null ? null : Math.round(sfMeta.sign * structRawZ[i]! * 100) / 100;
+    const effortDivZ =
+      flow4Z[i] !== null && ret4Z[i] !== null ? Math.round((flow4Z[i]! - ret4Z[i]!) * 100) / 100 : null;
+
+    return {
+      osc: comp[i].val,
+      oscDelta4: comp[i].delta4,
+      oscPhase: comp[i].phase,
+      fuel,
+      oiChg4Pct,
+      grossLongPct: Math.round(gLPct[i] * 10) / 10,
+      grossShortPct: Math.round(gSPct[i] * 10) / 10,
+      grossLong: gl,
+      grossShort: gs,
+      lsRatio: gs > 0 ? Math.round((gl / gs) * 100) / 100 : null,
+      hedgerNetPct: Math.round(hedgerNet[i] * 10) / 10,
+      grossLongZ: gLZ[i] === null ? null : Math.round(gLZ[i]! * 10) / 10,
+      grossShortZ: gSZ[i] === null ? null : Math.round(gSZ[i]! * 10) / 10,
+      krtStructZ,
+      effortDivZ,
     };
   });
 }

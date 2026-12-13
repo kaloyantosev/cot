@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bar,
   CartesianGrid,
+  Cell,
+  ComposedChart,
   Line,
   LineChart,
   ReferenceLine,
@@ -11,21 +14,36 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { CompositePhase, CompositeWeight } from '@/lib/cot';
-import { fmtPrice, fmtPriceAxis, fmtSigned } from '@/lib/format';
+import type { CompositePhase, CompositeWeight, FuelRegime, StructuralFactorMeta } from '@/lib/cot';
+import { fmtInt, fmtPrice, fmtPriceAxis, fmtSigned } from '@/lib/format';
 
 export type ChartPoint = {
   d: string;
   price: number | null;
+  // Chart 1: Zero-lag 4W ZLEMA + Capital-Flow Fuel + Equity Triad
   osc: number | null;
   oscDelta4: number | null;
   oscPhase: CompositePhase | null;
+  fuel: FuelRegime | null;
+  oiChg4Pct: number | null;
   algo: number | null;
   insider: number | null;
   ctaPct: number | null;
   volAlloc: number | null;
   insiderBuyPct: number | null;
   dixPct: number | null;
+  // Chart 2: Gross Long vs Gross Short (% OI, 0w smoothing)
+  grossLongPct: number | null;
+  grossShortPct: number | null;
+  grossLong: number | null;
+  grossShort: number | null;
+  lsRatio: number | null;
+  hedgerNetPct: number | null;
+  grossLongZ: number | null;
+  grossShortZ: number | null;
+  // Chart 3: KRT Split (Slow Structural Tailwind Z + Fast Effort-vs-Result Divergence Z)
+  krtStructZ: number | null;
+  effortDivZ: number | null;
 } & Record<string, number | string | null>;
 
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | '10Y' | 'All' | 'Custom';
@@ -37,6 +55,15 @@ const OSC_PHASE_META: Record<CompositePhase, { label: string; color: string }> =
   Equilibrium: { label: 'Equilibrium', color: '#94a3b8' },
   Unwind: { label: 'Unwind', color: '#fb923c' },
   Distribution: { label: 'Distribution', color: '#ef4444' },
+};
+
+const FUEL_META: Record<FuelRegime, { color: string; hint: string }> = {
+  'Fresh Longs': { color: '#10b981', hint: 'Price ↑ · OI ↑ · Gross Longs ↑ (trend has new-money fuel)' },
+  'Short Squeeze Fuel': { color: '#06b6d4', hint: 'Price ↓ · OI ↑ · Gross Shorts ↑ (crowded shorts building squeeze fuel)' },
+  'Short Covering': { color: '#f59e0b', hint: 'Price ↑ · OI ↓ · Gross Shorts ↓ (hollow rally running on short exits)' },
+  'Blow-off Risk': { color: '#ef4444', hint: 'Short-covering rally into extreme hedger selling (0w top warning)' },
+  'Long Flush': { color: '#a855f7', hint: 'Price ↓ · OI ↓ · Gross Longs ↓ (forced long liquidation / flush)' },
+  Balanced: { color: '#94a3b8', hint: 'Mixed open interest and gross positioning flow' },
 };
 
 const RANGES: { label: RangeKey; weeks: number }[] = [
@@ -66,12 +93,14 @@ function TogglePill({
   color,
   label,
   title,
+  lineStyle = 'dot',
 }: {
   active: boolean;
   onClick: () => void;
   color: string;
   label: string;
   title?: string;
+  lineStyle?: 'dot' | 'line' | 'bar';
 }) {
   return (
     <button
@@ -82,38 +111,56 @@ function TogglePill({
         active ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
       }`}
     >
-      <span className="h-2 w-2 rounded-full" style={{ background: color }} />
+      {lineStyle === 'line' ? (
+        <span className="h-0.5 w-3" style={{ background: color }} />
+      ) : lineStyle === 'bar' ? (
+        <span className="flex items-end gap-px" aria-hidden>
+          <span className="h-2 w-1 rounded-[1px] bg-up" />
+          <span className="h-2.5 w-1 rounded-[1px] bg-down" />
+        </span>
+      ) : (
+        <span className="h-2 w-2 rounded-full" style={{ background: color }} />
+      )}
       {label}
     </button>
   );
 }
 
-export default function Charts({
-  points,
-  compositeMeta,
+/**
+ * Reusable interactive chart frame: independent zoom, pan, fullscreen modal,
+ * and right-axis vertical Price drag-scaling per chart.
+ */
+function ChartShell({
+  title,
+  baseData,
+  resetSignal,
+  priceOn,
+  heightClass = 'h-72 sm:h-80',
+  children,
 }: {
-  points: ChartPoint[];
-  compositeMeta: CompositeWeight[];
+  title: string;
+  baseData: ChartPoint[];
+  resetSignal: string;
+  priceOn: boolean;
+  heightClass?: string;
+  children: (ctx: {
+    data: ChartPoint[];
+    priceDomain: [number, number] | ['auto', 'auto'];
+    hasHiatus: boolean;
+  }) => React.ReactNode;
 }) {
-  const minDate = points[0]?.d ?? '';
-  const maxDate = points[points.length - 1]?.d ?? '';
-  const defaultFrom = points[Math.max(0, points.length - 156)]?.d ?? minDate;
-
-  const [range, setRange] = useState<RangeKey>('3Y');
-  const [customFrom, setCustomFrom] = useState(defaultFrom);
-  const [customTo, setCustomTo] = useState(maxDate);
   const [zoom, setZoom] = useState<[number, number] | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [showCot, setShowCot] = useState(true);
-  const [showAlgo, setShowAlgo] = useState(true);
-  const [showInsider, setShowInsider] = useState(true);
-  const [showPrice, setShowPrice] = useState(true);
   const [priceScale, setPriceScale] = useState(1);
 
   const boxRef = useRef<HTMLDivElement>(null);
   const pinchDist = useRef<number | null>(null);
   const dragX = useRef<number | null>(null);
   const axisDragY = useRef<number | null>(null);
+
+  useEffect(() => {
+    setZoom(null);
+  }, [resetSignal]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -123,57 +170,6 @@ export default function Charts({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded]);
-
-  const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
-  const hasAlgo = useMemo(() => points.some((p) => p.algo !== null), [points]);
-  const hasInsider = useMemo(() => points.some((p) => p.insider !== null), [points]);
-  const hasTriad = hasAlgo || hasInsider;
-
-  const priceOn = hasPrice && showPrice;
-  const algoOn = hasAlgo && showAlgo;
-  const insiderOn = hasInsider && showInsider;
-
-  const baseData = useMemo(() => {
-    let slice: ChartPoint[];
-    if (range === 'Custom') {
-      const from = customFrom || minDate;
-      const to = customTo || maxDate;
-      slice = points.filter((p) => p.d >= from && p.d <= to);
-    } else {
-      const w = RANGES.find((r) => r.label === range)!.weeks;
-      if (!Number.isFinite(w) || !maxDate) {
-        slice = points;
-      } else {
-        const cutoff = new Date(Date.parse(`${maxDate}T00:00:00Z`) - w * 7 * 86_400_000).toISOString().slice(0, 10);
-        slice = points.filter((p) => p.d >= cutoff);
-      }
-    }
-    // Insert a null break marker across multi-month data hiatuses (e.g. RTY 2008–2017 ICE gap)
-    // so lines break cleanly instead of drawing a straight line across missing years.
-    const out: ChartPoint[] = [];
-    for (let i = 0; i < slice.length; i++) {
-      if (
-        i > 0 &&
-        Date.parse(`${slice[i].d}T00:00:00Z`) - Date.parse(`${slice[i - 1].d}T00:00:00Z`) > 60 * 86_400_000
-      ) {
-        out.push({
-          d: '',
-          price: null,
-          osc: null,
-          oscDelta4: null,
-          oscPhase: null,
-          algo: null,
-          insider: null,
-          ctaPct: null,
-          volAlloc: null,
-          insiderBuyPct: null,
-          dixPct: null,
-        });
-      }
-      out.push(slice[i]);
-    }
-    return out;
-  }, [points, range, customFrom, customTo, minDate, maxDate]);
 
   const data = useMemo(() => {
     if (!zoom) return baseData;
@@ -260,19 +256,9 @@ export default function Charts({
     return [mid - half, mid + half];
   }, [data, priceScale]);
 
-  const latest = points[points.length - 1];
-  const currentPhase = latest?.oscPhase ? OSC_PHASE_META[latest.oscPhase] : null;
-  const uniqueMeta = useMemo(
-    () => Array.from(new Map(compositeMeta.map((w) => [w.key, w])).values()),
-    [compositeMeta]
-  );
-  const weightSummary = compositeMeta
-    .map((w) => `${w.label} ${w.metric} (${w.weight > 0 ? '+' : '−'}${Math.round(Math.abs(w.weight) * 100)}%)`)
-    .join(' · ');
-
   const isZoomed = zoom !== null;
 
-  const chartBox = (
+  const box = (
     <div
       ref={boxRef}
       onTouchStart={(e) => {
@@ -339,7 +325,7 @@ export default function Charts({
     >
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[11px] text-muted">
-          {expanded ? 'Market Cycle Oscillator · ' : ''}Pinch or Ctrl+scroll to zoom
+          {expanded ? `${title} · ` : ''}Pinch or Ctrl+scroll to zoom
           {priceOn ? ' · drag right axis to scale price' : ''}
           {isZoomed ? ' · drag to pan' : ''}
         </span>
@@ -383,146 +369,8 @@ export default function Charts({
         </div>
       </div>
 
-      <div className={`relative ${expanded ? 'flex-1 min-h-0' : 'h-80 sm:h-96'}`}>
-        <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
-            {grid}
-            <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.55} />
-            <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
-            <YAxis
-              yAxisId="left"
-              domain={[-100, 100]}
-              ticks={[-100, -50, 0, 50, 100]}
-              interval={0}
-              width={48}
-              {...axis}
-            />
-            {priceOn && (
-              <YAxis
-                yAxisId="right"
-                orientation="right"
-                domain={priceDomain}
-                allowDataOverflow
-                tickFormatter={fmtPriceAxis}
-                width={54}
-                {...axis}
-              />
-            )}
-            <Tooltip
-              content={({ active, payload, label }) => {
-                if (!active || !payload?.length) return null;
-                const pt = payload[0].payload as ChartPoint;
-                if (pt.osc === null && pt.algo === null && pt.insider === null && pt.price === null) return null;
-                const meta = pt.oscPhase ? OSC_PHASE_META[pt.oscPhase] : null;
-                return (
-                  <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
-                    <div className="mb-1 text-muted">{label}</div>
-                    {showCot && meta && (
-                      <div className="mb-1 font-semibold" style={{ color: meta.color }}>
-                        {meta.label}
-                      </div>
-                    )}
-                    {showCot && pt.osc !== null && (
-                      <div className="font-semibold num" style={{ color: '#a855f7' }}>
-                        COT: {fmtSigned(pt.osc, 1)}
-                        {pt.oscDelta4 !== null && (
-                          <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(pt.oscDelta4, 1)}</span>
-                        )}
-                      </div>
-                    )}
-                    {algoOn && pt.algo !== null && (
-                      <div className="font-semibold num" style={{ color: '#06b6d4' }}>
-                        Algos: {fmtSigned(pt.algo, 1)}
-                        {pt.ctaPct !== null && pt.volAlloc !== null && (
-                          <span className="ml-1.5 font-normal text-muted">
-                            CTA {fmtSigned(pt.ctaPct)}% · VolCtrl {pt.volAlloc}%
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {insiderOn && pt.insider !== null && (
-                      <div className="font-semibold num" style={{ color: '#f59e0b' }}>
-                        Insiders: {fmtSigned(pt.insider, 1)}
-                        {(pt.insiderBuyPct !== null || pt.dixPct !== null) && (
-                          <span className="ml-1.5 font-normal text-muted">
-                            {pt.insiderBuyPct !== null ? `Form4 ${pt.insiderBuyPct.toFixed(1)}% buy` : ''}
-                            {pt.insiderBuyPct !== null && pt.dixPct !== null ? ' · ' : ''}
-                            {pt.dixPct !== null ? `DIX ${pt.dixPct.toFixed(1)}%` : ''}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {priceOn && pt.price !== null && (
-                      <div className="mt-0.5 font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
-                    )}
-                    {showCot && (
-                      <div className="mt-1 space-y-0.5 num text-muted">
-                        {uniqueMeta.map((w) => {
-                          const v = pt[w.key];
-                          if (typeof v !== 'number') return null;
-                          return (
-                            <div key={w.key}>
-                              {w.label}: {fmtSigned(v, 1)}% OI
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              }}
-            />
-            {showCot && (
-              <Line
-                yAxisId="left"
-                dataKey="osc"
-                name="COT"
-                stroke="#a855f7"
-                strokeWidth={2.75}
-                dot={false}
-                isAnimationActive={false}
-                connectNulls={false}
-              />
-            )}
-            {algoOn && (
-              <Line
-                yAxisId="left"
-                dataKey="algo"
-                name="Algos"
-                stroke="#06b6d4"
-                strokeWidth={2.25}
-                dot={false}
-                isAnimationActive={false}
-                connectNulls={false}
-              />
-            )}
-            {insiderOn && (
-              <Line
-                yAxisId="left"
-                dataKey="insider"
-                name="Insiders"
-                stroke="#f59e0b"
-                strokeWidth={2.25}
-                dot={false}
-                isAnimationActive={false}
-                connectNulls={false}
-              />
-            )}
-            {priceOn && (
-              <Line
-                yAxisId="right"
-                dataKey="price"
-                name="Price"
-                stroke="rgb(var(--fg))"
-                strokeOpacity={0.8}
-                strokeWidth={1.5}
-                dot={false}
-                isAnimationActive={false}
-                connectNulls={!hasHiatus}
-              />
-            )}
-          </LineChart>
-        </ResponsiveContainer>
+      <div className={`relative ${expanded ? 'flex-1 min-h-0' : heightClass}`}>
+        <ResponsiveContainer>{children({ data, priceDomain, hasHiatus }) as React.ReactElement}</ResponsiveContainer>
 
         {priceOn && (
           <div
@@ -559,115 +407,170 @@ export default function Charts({
     </div>
   );
 
-  return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-semibold">Market Cycle Oscillator</h2>
-          {currentPhase && (
-            <span
-              className="rounded px-2 py-0.5 text-xs font-medium"
-              style={{ background: `${currentPhase.color}22`, color: currentPhase.color }}
-            >
-              {currentPhase.label}
-            </span>
-          )}
-          {latest?.osc !== null && latest?.osc !== undefined && (
-            <span className="text-xs font-semibold num" style={{ color: '#a855f7' }}>
-              COT {fmtSigned(latest.osc, 1)}
-            </span>
-          )}
-          {hasAlgo && latest?.algo !== null && latest?.algo !== undefined && (
-            <span className="text-xs font-semibold num" style={{ color: '#06b6d4' }}>
-              · Algos {fmtSigned(latest.algo, 1)}
-            </span>
-          )}
-          {hasInsider && latest?.insider !== null && latest?.insider !== undefined && (
-            <span className="text-xs font-semibold num" style={{ color: '#f59e0b' }}>
-              · Insiders {fmtSigned(latest.insider, 1)}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-sm">
-            {RANGES.map((r) => (
-              <button
-                key={r.label}
-                onClick={() => {
-                  setRange(r.label);
-                  setZoom(null);
-                }}
-                className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
-              >
-                {r.label}
-              </button>
-            ))}
-            <button
-              onClick={() => {
-                setRange('Custom');
-                setZoom(null);
-              }}
-              className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`}
-            >
-              Custom
-            </button>
-          </div>
-        </div>
+  if (expanded) {
+    return (
+      <div className="fixed inset-0 z-50 bg-bg/90 p-3 backdrop-blur-sm sm:p-6">
+        <div className="mx-auto h-full max-w-[1600px]">{box}</div>
       </div>
+    );
+  }
+  return box;
+}
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {hasTriad && (
-          <TogglePill
-            active={showCot}
-            onClick={() => setShowCot((v) => !v)}
-            color="#a855f7"
-            label="COT (Funds / Dealers)"
-            title="CFTC TFF denoised 10W SuperSmoother"
-          />
-        )}
-        {hasAlgo && (
-          <TogglePill
-            active={showAlgo}
-            onClick={() => setShowAlgo((v) => !v)}
-            color="#06b6d4"
-            label="Algos (CTA + VolCtrl + GEX)"
-            title="Systematic CTA trend + Vol-Control + Options Dealer Gamma (−100 dumped/short, +100 max long)"
-          />
-        )}
-        {hasInsider && (
-          <TogglePill
-            active={showInsider}
-            onClick={() => setShowInsider((v) => !v)}
-            color="#f59e0b"
-            label="Insiders (SEC Form 4 + DIX)"
-            title="SEC Form 4 open-market buy/sell ratio + Dark-Pool DIX (−100 heavy buying/accumulation, +100 heavy selling/distribution)"
-          />
-        )}
-        {hasPrice && (
+export default function Charts({
+  points,
+  compositeMeta,
+  primaryLabel,
+  hedgerLabel,
+  structMeta,
+}: {
+  points: ChartPoint[];
+  compositeMeta: CompositeWeight[];
+  primaryLabel: string;
+  hedgerLabel: string;
+  structMeta: StructuralFactorMeta;
+}) {
+  const minDate = points[0]?.d ?? '';
+  const maxDate = points[points.length - 1]?.d ?? '';
+  const defaultFrom = points[Math.max(0, points.length - 156)]?.d ?? minDate;
+
+  const [range, setRange] = useState<RangeKey>('3Y');
+  const [customFrom, setCustomFrom] = useState(defaultFrom);
+  const [customTo, setCustomTo] = useState(maxDate);
+
+  // Chart 1 toggles
+  const [showCot, setShowCot] = useState(true);
+  const [showAlgo, setShowAlgo] = useState(true);
+  const [showInsider, setShowInsider] = useState(true);
+  const [showPrice1, setShowPrice1] = useState(true);
+
+  // Chart 2 toggles (Gross Long vs Gross Short)
+  const [showGrossL, setShowGrossL] = useState(true);
+  const [showGrossS, setShowGrossS] = useState(true);
+  const [showHedgerNet, setShowHedgerNet] = useState(true);
+  const [showPrice2, setShowPrice2] = useState(true);
+
+  // Chart 3 toggles (KRT Split: Effort-vs-Result + Structural Tailwind)
+  const [showEffortDiv, setShowEffortDiv] = useState(true);
+  const [showStructLine, setShowStructLine] = useState(true);
+  const [showPrice3, setShowPrice3] = useState(true);
+
+  const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
+  const hasAlgo = useMemo(() => points.some((p) => p.algo !== null), [points]);
+  const hasInsider = useMemo(() => points.some((p) => p.insider !== null), [points]);
+  const hasTriad = hasAlgo || hasInsider;
+
+  const price1On = hasPrice && showPrice1;
+  const price2On = hasPrice && showPrice2;
+  const price3On = hasPrice && showPrice3;
+  const algoOn = hasAlgo && showAlgo;
+  const insiderOn = hasInsider && showInsider;
+
+  const baseData = useMemo(() => {
+    let slice: ChartPoint[];
+    if (range === 'Custom') {
+      const from = customFrom || minDate;
+      const to = customTo || maxDate;
+      slice = points.filter((p) => p.d >= from && p.d <= to);
+    } else {
+      const w = RANGES.find((r) => r.label === range)!.weeks;
+      if (!Number.isFinite(w) || !maxDate) {
+        slice = points;
+      } else {
+        const cutoff = new Date(Date.parse(`${maxDate}T00:00:00Z`) - w * 7 * 86_400_000).toISOString().slice(0, 10);
+        slice = points.filter((p) => p.d >= cutoff);
+      }
+    }
+    const out: ChartPoint[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      if (
+        i > 0 &&
+        Date.parse(`${slice[i].d}T00:00:00Z`) - Date.parse(`${slice[i - 1].d}T00:00:00Z`) > 60 * 86_400_000
+      ) {
+        out.push({
+          d: '',
+          price: null,
+          osc: null,
+          oscDelta4: null,
+          oscPhase: null,
+          fuel: null,
+          oiChg4Pct: null,
+          algo: null,
+          insider: null,
+          ctaPct: null,
+          volAlloc: null,
+          insiderBuyPct: null,
+          dixPct: null,
+          grossLongPct: null,
+          grossShortPct: null,
+          grossLong: null,
+          grossShort: null,
+          lsRatio: null,
+          hedgerNetPct: null,
+          grossLongZ: null,
+          grossShortZ: null,
+          krtStructZ: null,
+          effortDivZ: null,
+        });
+      }
+      out.push(slice[i]);
+    }
+    return out;
+  }, [points, range, customFrom, customTo, minDate, maxDate]);
+
+  const resetSignal = `${range}|${customFrom}|${customTo}`;
+
+  const latest = points[points.length - 1];
+  const currentPhase = latest?.oscPhase ? OSC_PHASE_META[latest.oscPhase] : null;
+  const currentFuel = latest?.fuel ? FUEL_META[latest.fuel] : null;
+
+  const uniqueMeta = useMemo(
+    () => Array.from(new Map(compositeMeta.map((w) => [w.key, w])).values()),
+    [compositeMeta]
+  );
+  const weightSummary = compositeMeta
+    .map((w) => `${w.label} ${w.metric} (${w.weight > 0 ? '+' : '−'}${Math.round(Math.abs(w.weight) * 100)}%)`)
+    .join(' · ');
+
+  const structBias =
+    latest?.krtStructZ === null || latest?.krtStructZ === undefined
+      ? null
+      : latest.krtStructZ >= 0.75
+      ? { label: 'Bullish Tailwind', color: '#10b981' }
+      : latest.krtStructZ <= -0.75
+      ? { label: 'Bearish Headwind', color: '#ef4444' }
+      : { label: 'Neutral Tailwind', color: '#94a3b8' };
+
+  return (
+    <div className="space-y-8">
+      {/* Shared Timeframe Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3.5 py-2.5">
+        <span className="font-mono text-xs uppercase tracking-wider text-muted">
+          Window · {baseData.filter((p) => p.d !== '').length} weeks
+        </span>
+        <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-xs font-mono">
+          {RANGES.map((r) => (
+            <button
+              key={r.label}
+              type="button"
+              onClick={() => setRange(r.label)}
+              className={`rounded-md px-2.5 py-1 ${range === r.label ? 'bg-fg text-bg font-medium' : 'text-muted hover:text-fg'}`}
+            >
+              {r.label}
+            </button>
+          ))}
           <button
             type="button"
-            onClick={() => setShowPrice((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
-              showPrice ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
-            }`}
+            onClick={() => setRange('Custom')}
+            className={`rounded-md px-2.5 py-1 ${range === 'Custom' ? 'bg-fg text-bg font-medium' : 'text-muted hover:text-fg'}`}
           >
-            <span className="h-0.5 w-3 bg-fg" />
-            Price
+            Custom
           </button>
-        )}
+        </div>
       </div>
 
-      <p className="-mt-1 text-xs text-muted">
-        {hasTriad
-          ? 'All 3 participants share −100 (Accumulation / Bullish edge) to +100 (Distribution / Top risk). COT: ' +
-            weightSummary +
-            '.'
-          : `Denoised 10W SuperSmoother (−100 to +100): ${weightSummary}. ≤ −50 Accumulation · ≥ +50 Distribution.`}
-      </p>
-
       {range === 'Custom' && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs">
+        <div className="-mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface px-3.5 py-2 text-xs">
           <label className="flex items-center gap-1.5 text-muted">
             From
             <input
@@ -675,10 +578,7 @@ export default function Charts({
               value={customFrom}
               min={minDate}
               max={customTo || maxDate}
-              onChange={(e) => {
-                setCustomFrom(e.target.value);
-                setZoom(null);
-              }}
+              onChange={(e) => setCustomFrom(e.target.value)}
               className="rounded border border-line bg-bg px-2 py-1 text-fg"
             />
           </label>
@@ -689,24 +589,639 @@ export default function Charts({
               value={customTo}
               min={customFrom || minDate}
               max={maxDate}
-              onChange={(e) => {
-                setCustomTo(e.target.value);
-                setZoom(null);
-              }}
+              onChange={(e) => setCustomTo(e.target.value)}
               className="rounded border border-line bg-bg px-2 py-1 text-fg"
             />
           </label>
-          <span className="text-muted">{data.length} weeks shown</span>
         </div>
       )}
 
-      {expanded ? (
-        <div className="fixed inset-0 z-50 bg-bg/90 p-3 backdrop-blur-sm sm:p-6">
-          <div className="mx-auto h-full max-w-[1600px]">{chartBox}</div>
+      {/* ─── CHART 1: Capital-Flow Structure & Zero-Lag 4W ZLEMA ─── */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-semibold">
+              <span className="mr-1.5 font-mono text-xs text-muted">01</span>
+              Capital-Flow Structure &amp; Zero-Lag Cycle
+            </h2>
+            {latest?.fuel && currentFuel && (
+              <span
+                title={currentFuel.hint}
+                className="rounded border px-2 py-0.5 font-mono text-[11px] font-medium"
+                style={{
+                  borderColor: `${currentFuel.color}44`,
+                  background: `${currentFuel.color}18`,
+                  color: currentFuel.color,
+                }}
+              >
+                {latest.fuel}
+              </span>
+            )}
+            {currentPhase && (
+              <span
+                className="rounded px-2 py-0.5 font-mono text-[11px] font-medium"
+                style={{ background: `${currentPhase.color}1c`, color: currentPhase.color }}
+              >
+                {currentPhase.label}
+              </span>
+            )}
+            {latest?.osc !== null && latest?.osc !== undefined && (
+              <span className="font-mono text-xs font-semibold num" style={{ color: '#a855f7' }}>
+                COT {fmtSigned(latest.osc, 1)}
+              </span>
+            )}
+            {hasAlgo && latest?.algo !== null && latest?.algo !== undefined && (
+              <span className="font-mono text-xs font-semibold num" style={{ color: '#06b6d4' }}>
+                · Algos {fmtSigned(latest.algo, 1)}
+              </span>
+            )}
+            {hasInsider && latest?.insider !== null && latest?.insider !== undefined && (
+              <span className="font-mono text-xs font-semibold num" style={{ color: '#f59e0b' }}>
+                · Insiders {fmtSigned(latest.insider, 1)}
+              </span>
+            )}
+            {latest?.oiChg4Pct !== null && latest?.oiChg4Pct !== undefined && (
+              <span className="font-mono text-xs text-muted num">· OI Δ4W {fmtSigned(latest.oiChg4Pct, 1)}%</span>
+            )}
+          </div>
         </div>
-      ) : (
-        chartBox
-      )}
-    </section>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {hasTriad && (
+            <TogglePill
+              active={showCot}
+              onClick={() => setShowCot((v) => !v)}
+              color="#a855f7"
+              label="COT (4W ZLEMA)"
+              title="Zero-lag 4-week ZLEMA multi-participant positioning (1–2w turn lag)"
+            />
+          )}
+          {hasAlgo && (
+            <TogglePill
+              active={showAlgo}
+              onClick={() => setShowAlgo((v) => !v)}
+              color="#06b6d4"
+              label="Algos (CTA + VolCtrl + GEX)"
+              title="Systematic CTA trend + Vol-Control + Options Dealer Gamma"
+            />
+          )}
+          {hasInsider && (
+            <TogglePill
+              active={showInsider}
+              onClick={() => setShowInsider((v) => !v)}
+              color="#f59e0b"
+              label="Insiders (SEC Form 4 + DIX)"
+              title="SEC Form 4 open-market buy/sell ratio + Dark-Pool DIX"
+            />
+          )}
+          {hasPrice && (
+            <TogglePill
+              active={showPrice1}
+              onClick={() => setShowPrice1((v) => !v)}
+              color="rgb(var(--fg))"
+              label="Price"
+              lineStyle="line"
+            />
+          )}
+        </div>
+
+        <p className="text-xs text-muted">
+          Zero-lag 4W ZLEMA (−100 Accumulation to +100 Distribution, 1–2w turn lag) + 0w Price×OI×Gross fuel state:{' '}
+          {weightSummary}.
+        </p>
+
+        <ChartShell
+          title="01 · Capital-Flow & Zero-Lag Cycle"
+          baseData={baseData}
+          resetSignal={resetSignal}
+          priceOn={price1On}
+          heightClass="h-80 sm:h-96"
+        >
+          {({ data, priceDomain, hasHiatus }) => (
+            <LineChart data={data} margin={{ top: 8, right: price1On ? 4 : 8, bottom: 0, left: -8 }}>
+              {grid}
+              <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.55} />
+              <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
+              <YAxis
+                yAxisId="left"
+                domain={[-100, 100]}
+                ticks={[-100, -50, 0, 50, 100]}
+                interval={0}
+                width={48}
+                {...axis}
+              />
+              {price1On && (
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  domain={priceDomain}
+                  allowDataOverflow
+                  tickFormatter={fmtPriceAxis}
+                  width={54}
+                  {...axis}
+                />
+              )}
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  const pt = payload[0].payload as ChartPoint;
+                  if (!pt.d) return null;
+                  const meta = pt.oscPhase ? OSC_PHASE_META[pt.oscPhase] : null;
+                  const fMeta = pt.fuel ? FUEL_META[pt.fuel] : null;
+                  return (
+                    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+                      <div className="mb-1 font-mono text-muted">{label}</div>
+                      {pt.fuel && fMeta && (
+                        <div className="mb-1 font-mono font-semibold" style={{ color: fMeta.color }}>
+                          Fuel: {pt.fuel}
+                          {pt.oiChg4Pct !== null && (
+                            <span className="ml-1.5 font-normal text-muted">OI Δ4W {fmtSigned(pt.oiChg4Pct, 1)}%</span>
+                          )}
+                        </div>
+                      )}
+                      {showCot && meta && (
+                        <div className="mb-0.5 font-semibold" style={{ color: meta.color }}>
+                          {meta.label}
+                        </div>
+                      )}
+                      {showCot && pt.osc !== null && (
+                        <div className="font-mono font-semibold num" style={{ color: '#a855f7' }}>
+                          COT 4W ZLEMA: {fmtSigned(pt.osc, 1)}
+                          {pt.oscDelta4 !== null && (
+                            <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(pt.oscDelta4, 1)}</span>
+                          )}
+                        </div>
+                      )}
+                      {algoOn && pt.algo !== null && (
+                        <div className="font-mono font-semibold num" style={{ color: '#06b6d4' }}>
+                          Algos: {fmtSigned(pt.algo, 1)}
+                          {pt.ctaPct !== null && pt.volAlloc !== null && (
+                            <span className="ml-1.5 font-normal text-muted">
+                              CTA {fmtSigned(pt.ctaPct)}% · VolCtrl {pt.volAlloc}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {insiderOn && pt.insider !== null && (
+                        <div className="font-mono font-semibold num" style={{ color: '#f59e0b' }}>
+                          Insiders: {fmtSigned(pt.insider, 1)}
+                          {(pt.insiderBuyPct !== null || pt.dixPct !== null) && (
+                            <span className="ml-1.5 font-normal text-muted">
+                              {pt.insiderBuyPct !== null ? `Form4 ${pt.insiderBuyPct.toFixed(1)}% buy` : ''}
+                              {pt.insiderBuyPct !== null && pt.dixPct !== null ? ' · ' : ''}
+                              {pt.dixPct !== null ? `DIX ${pt.dixPct.toFixed(1)}%` : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {price1On && pt.price !== null && (
+                        <div className="mt-0.5 font-mono font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                      )}
+                      {showCot && (
+                        <div className="mt-1 space-y-0.5 font-mono text-[11px] num text-muted">
+                          {uniqueMeta.map((w) => {
+                            const v = pt[w.key];
+                            if (typeof v !== 'number') return null;
+                            return (
+                              <div key={w.key}>
+                                {w.label}: {fmtSigned(v, 1)}% OI
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }}
+              />
+              {showCot && (
+                <Line
+                  yAxisId="left"
+                  dataKey="osc"
+                  name="COT"
+                  stroke="#a855f7"
+                  strokeWidth={2.5}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {algoOn && (
+                <Line
+                  yAxisId="left"
+                  dataKey="algo"
+                  name="Algos"
+                  stroke="#06b6d4"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {insiderOn && (
+                <Line
+                  yAxisId="left"
+                  dataKey="insider"
+                  name="Insiders"
+                  stroke="#f59e0b"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {price1On && (
+                <Line
+                  yAxisId="right"
+                  dataKey="price"
+                  name="Price"
+                  stroke="rgb(var(--fg))"
+                  strokeOpacity={0.8}
+                  strokeWidth={1.5}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={!hasHiatus}
+                />
+              )}
+            </LineChart>
+          )}
+        </ChartShell>
+      </section>
+
+      {/* ─── CHART 2: Unsmoothed Gross Long vs. Gross Short ("Squeeze & Dry Powder") ─── */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">
+            <span className="mr-1.5 font-mono text-xs text-muted">02</span>
+            Gross Long vs. Gross Short (Squeeze &amp; Dry Powder)
+          </h2>
+          {latest?.grossLongPct !== null && latest?.grossLongPct !== undefined && (
+            <span className="font-mono text-xs font-semibold text-up num">
+              L {latest.grossLongPct.toFixed(1)}% OI
+              {latest.grossLongZ !== null && ` (${fmtSigned(latest.grossLongZ, 1)}σ)`}
+            </span>
+          )}
+          {latest?.grossShortPct !== null && latest?.grossShortPct !== undefined && (
+            <span className="font-mono text-xs font-semibold text-down num">
+              · S {latest.grossShortPct.toFixed(1)}% OI
+              {latest.grossShortZ !== null && ` (${fmtSigned(latest.grossShortZ, 1)}σ)`}
+            </span>
+          )}
+          {latest?.lsRatio !== null && latest?.lsRatio !== undefined && (
+            <span className="font-mono text-xs text-muted num">· L/S {latest.lsRatio.toFixed(2)}×</span>
+          )}
+          {latest?.hedgerNetPct !== null && latest?.hedgerNetPct !== undefined && (
+            <span className="font-mono text-xs num" style={{ color: '#a855f7' }}>
+              · {hedgerLabel} {fmtSigned(latest.hedgerNetPct, 1)}%
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <TogglePill
+            active={showGrossL}
+            onClick={() => setShowGrossL((v) => !v)}
+            color="#10b981"
+            label={`${primaryLabel} Gross Long (% OI)`}
+          />
+          <TogglePill
+            active={showGrossS}
+            onClick={() => setShowGrossS((v) => !v)}
+            color="#ef4444"
+            label={`${primaryLabel} Gross Short (% OI)`}
+          />
+          <TogglePill
+            active={showHedgerNet}
+            onClick={() => setShowHedgerNet((v) => !v)}
+            color="#a855f7"
+            label={`${hedgerLabel} Net (% OI)`}
+          />
+          {hasPrice && (
+            <TogglePill
+              active={showPrice2}
+              onClick={() => setShowPrice2((v) => !v)}
+              color="rgb(var(--fg))"
+              label="Price"
+              lineStyle="line"
+            />
+          )}
+        </div>
+
+        <p className="text-xs text-muted">
+          Zero netting, zero smoothing (0w lag). Rising Gross Longs fuel trends; collapsed Gross Shorts leave no squeeze
+          cushion; spiking Gross Shorts build short-covering fuel.
+        </p>
+
+        <ChartShell
+          title="02 · Gross Long vs. Gross Short"
+          baseData={baseData}
+          resetSignal={resetSignal}
+          priceOn={price2On}
+        >
+          {({ data, priceDomain, hasHiatus }) => (
+            <LineChart data={data} margin={{ top: 8, right: price2On ? 4 : 8, bottom: 0, left: -4 }}>
+              {grid}
+              <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.5} />
+              <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
+              <YAxis
+                yAxisId="left"
+                domain={['auto', 'auto']}
+                tickFormatter={(v: number) => `${v}%`}
+                width={48}
+                {...axis}
+              />
+              {price2On && (
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  domain={priceDomain}
+                  allowDataOverflow
+                  tickFormatter={fmtPriceAxis}
+                  width={54}
+                  {...axis}
+                />
+              )}
+              <Tooltip
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  const pt = payload[0].payload as ChartPoint;
+                  if (!pt.d) return null;
+                  return (
+                    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm font-mono">
+                      <div className="mb-1 text-muted">{label}</div>
+                      {showGrossL && pt.grossLongPct !== null && (
+                        <div className="font-semibold text-up num">
+                          Gross Long: {pt.grossLongPct.toFixed(1)}% OI
+                          {pt.grossLong !== null && (
+                            <span className="ml-1.5 font-normal text-muted">({fmtInt(pt.grossLong)})</span>
+                          )}
+                        </div>
+                      )}
+                      {showGrossS && pt.grossShortPct !== null && (
+                        <div className="font-semibold text-down num">
+                          Gross Short: {pt.grossShortPct.toFixed(1)}% OI
+                          {pt.grossShort !== null && (
+                            <span className="ml-1.5 font-normal text-muted">({fmtInt(pt.grossShort)})</span>
+                          )}
+                        </div>
+                      )}
+                      {pt.lsRatio !== null && (
+                        <div className="text-muted num">
+                          L/S Ratio: {pt.lsRatio.toFixed(2)}×
+                          {pt.oiChg4Pct !== null && ` · OI Δ4W ${fmtSigned(pt.oiChg4Pct, 1)}%`}
+                        </div>
+                      )}
+                      {showHedgerNet && pt.hedgerNetPct !== null && (
+                        <div className="font-semibold num" style={{ color: '#a855f7' }}>
+                          {hedgerLabel} Net: {fmtSigned(pt.hedgerNetPct, 1)}% OI
+                        </div>
+                      )}
+                      {price2On && pt.price !== null && (
+                        <div className="mt-0.5 font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                      )}
+                    </div>
+                  );
+                }}
+              />
+              {showGrossL && (
+                <Line
+                  yAxisId="left"
+                  dataKey="grossLongPct"
+                  name="Gross Long"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {showGrossS && (
+                <Line
+                  yAxisId="left"
+                  dataKey="grossShortPct"
+                  name="Gross Short"
+                  stroke="#ef4444"
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {showHedgerNet && (
+                <Line
+                  yAxisId="left"
+                  dataKey="hedgerNetPct"
+                  name="Hedger Net"
+                  stroke="#a855f7"
+                  strokeWidth={1.75}
+                  strokeDasharray="4 3"
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={false}
+                />
+              )}
+              {price2On && (
+                <Line
+                  yAxisId="right"
+                  dataKey="price"
+                  name="Price"
+                  stroke="rgb(var(--fg))"
+                  strokeOpacity={0.8}
+                  strokeWidth={1.5}
+                  dot={false}
+                  isAnimationActive={false}
+                  connectNulls={!hasHiatus}
+                />
+              )}
+            </LineChart>
+          )}
+        </ChartShell>
+      </section>
+
+      {/* ─── CHART 3: Kang–Rouwenhorst–Tang Split: Effort-vs-Result Divergence + Structural Tailwind ─── */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">
+            <span className="mr-1.5 font-mono text-xs text-muted">03</span>
+            Effort-vs-Result Divergence &amp; Structural Tailwind
+          </h2>
+          {structBias && latest?.krtStructZ !== null && latest?.krtStructZ !== undefined && (
+            <span
+              title={`${structMeta.label} (${structMeta.window}, 20Y edge: ${structMeta.edge13W})`}
+              className="rounded border px-2 py-0.5 font-mono text-[11px] font-medium num"
+              style={{
+                borderColor: `${structBias.color}44`,
+                background: `${structBias.color}18`,
+                color: structBias.color,
+              }}
+            >
+              {structBias.label} ({fmtSigned(latest.krtStructZ, 1)}σ)
+            </span>
+          )}
+          {latest?.effortDivZ !== null && latest?.effortDivZ !== undefined && (
+            <span
+              className={`font-mono text-xs font-semibold num ${
+                latest.effortDivZ <= -1 ? 'text-up' : latest.effortDivZ >= 1 ? 'text-down' : 'text-muted'
+              }`}
+            >
+              · 4W Effort Div {fmtSigned(latest.effortDivZ, 2)}σ
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <TogglePill
+            active={showEffortDiv}
+            onClick={() => setShowEffortDiv((v) => !v)}
+            color="#10b981"
+            label="4W Effort-vs-Result Divergence (bars)"
+            title="4W Speculative Flow Z minus 4W Price Return Z (green < 0 = Absorption Bottom, red > 0 = Exhaustion Top)"
+            lineStyle="bar"
+          />
+          <TogglePill
+            active={showStructLine}
+            onClick={() => setShowStructLine((v) => !v)}
+            color="#3b82f6"
+            label={`Structural Tailwind: ${structMeta.label} ${structMeta.window}`}
+            title={`Kang–Rouwenhorst–Tang slow risk premium (${structMeta.edge13W}). Positive = Bullish Tailwind, Negative = Bearish Headwind.`}
+          />
+          {hasPrice && (
+            <TogglePill
+              active={showPrice3}
+              onClick={() => setShowPrice3((v) => !v)}
+              color="rgb(var(--fg))"
+              label="Price"
+              lineStyle="line"
+            />
+          )}
+        </div>
+
+        <p className="text-xs text-muted">
+          Splits slow risk premium (blue line: {structMeta.label} {structMeta.window}, {structMeta.edge13W}, &gt;0
+          bullish) from fast 4W Effort-vs-Result timing bars (green bars = panic selling absorbed by price; red bars =
+          heavy buying stalled by supply).
+        </p>
+
+        <ChartShell
+          title="03 · Effort-vs-Result Divergence & Structural Tailwind"
+          baseData={baseData}
+          resetSignal={resetSignal}
+          priceOn={price3On}
+        >
+          {({ data, priceDomain, hasHiatus }) => {
+            const zVals = data.flatMap((p) =>
+              [showEffortDiv ? p.effortDivZ : null, showStructLine ? p.krtStructZ : null].filter(
+                (v): v is number => v !== null
+              )
+            );
+            const maxAbs = Math.max(3, Math.ceil(Math.max(0, ...zVals.map(Math.abs)) * 2) / 2);
+            return (
+              <ComposedChart data={data} margin={{ top: 8, right: price3On ? 4 : 8, bottom: 0, left: -8 }}>
+                {grid}
+                <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.6} />
+                <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
+                <YAxis
+                  yAxisId="left"
+                  domain={[-maxAbs, maxAbs]}
+                  tickFormatter={(v: number) => `${v > 0 ? '+' : ''}${v}σ`}
+                  width={48}
+                  {...axis}
+                />
+                {price3On && (
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    domain={priceDomain}
+                    allowDataOverflow
+                    tickFormatter={fmtPriceAxis}
+                    width={54}
+                    {...axis}
+                  />
+                )}
+                <Tooltip
+                  content={({ active, payload, label }) => {
+                    if (!active || !payload?.length) return null;
+                    const pt = payload[0].payload as ChartPoint;
+                    if (!pt.d) return null;
+                    const divState =
+                      pt.effortDivZ === null
+                        ? null
+                        : pt.effortDivZ <= -1.2
+                        ? 'Absorption Bottom'
+                        : pt.effortDivZ >= 1.2
+                        ? 'Exhaustion / Absorption Top'
+                        : 'Flow & Price Aligned';
+                    return (
+                      <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm font-mono">
+                        <div className="mb-1 text-muted">{label}</div>
+                        {showEffortDiv && pt.effortDivZ !== null && (
+                          <div className={`font-semibold num ${pt.effortDivZ < 0 ? 'text-up' : 'text-down'}`}>
+                            Effort Div: {fmtSigned(pt.effortDivZ, 2)}σ
+                            {divState && <span className="ml-1.5 font-normal text-muted">({divState})</span>}
+                          </div>
+                        )}
+                        {showStructLine && pt.krtStructZ !== null && (
+                          <div className="font-semibold num" style={{ color: '#3b82f6' }}>
+                            Tailwind: {fmtSigned(pt.krtStructZ, 2)}σ
+                            <span className="ml-1.5 font-normal text-muted">
+                              ({pt.krtStructZ >= 0.75 ? 'Bullish' : pt.krtStructZ <= -0.75 ? 'Bearish' : 'Neutral'})
+                            </span>
+                          </div>
+                        )}
+                        {price3On && pt.price !== null && (
+                          <div className="mt-0.5 font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                        )}
+                      </div>
+                    );
+                  }}
+                />
+                {showEffortDiv && (
+                  <Bar
+                    yAxisId="left"
+                    dataKey="effortDivZ"
+                    name="Effort-vs-Result Div"
+                    isAnimationActive={false}
+                    maxBarSize={8}
+                  >
+                    {data.map((pt, idx) => (
+                      <Cell
+                        key={pt.d || `gap-${idx}`}
+                        fill={pt.effortDivZ !== null && pt.effortDivZ < 0 ? '#10b981' : '#ef4444'}
+                        fillOpacity={0.72}
+                      />
+                    ))}
+                  </Bar>
+                )}
+                {showStructLine && (
+                  <Line
+                    yAxisId="left"
+                    dataKey="krtStructZ"
+                    name="Structural Tailwind"
+                    stroke="#3b82f6"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                  />
+                )}
+                {price3On && (
+                  <Line
+                    yAxisId="right"
+                    dataKey="price"
+                    name="Price"
+                    stroke="rgb(var(--fg))"
+                    strokeOpacity={0.85}
+                    strokeWidth={1.5}
+                    dot={false}
+                    isAnimationActive={false}
+                    connectNulls={!hasHiatus}
+                  />
+                )}
+              </ComposedChart>
+            );
+          }}
+        </ChartShell>
+      </section>
+    </div>
   );
 }
