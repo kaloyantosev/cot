@@ -5,7 +5,6 @@ import {
   CartesianGrid,
   Line,
   LineChart,
-  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -353,8 +352,6 @@ export default function Charts({
         <ResponsiveContainer>
           <LineChart data={data} margin={{ top: 8, right: priceOn ? 4 : 8, bottom: 0, left: -8 }}>
             {grid}
-            <ReferenceArea yAxisId="left" y1={50} y2={100} fill="#ef4444" fillOpacity={0.08} />
-            <ReferenceArea yAxisId="left" y1={-100} y2={-50} fill="#10b981" fillOpacity={0.09} />
             <ReferenceLine yAxisId="left" y={0} stroke="rgb(var(--muted))" strokeDasharray="3 3" strokeOpacity={0.55} />
             <XAxis dataKey="d" tickFormatter={tickDate} minTickGap={48} {...axis} />
             <YAxis
