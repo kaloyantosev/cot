@@ -19,6 +19,7 @@ import {
   zScore,
 } from '@/lib/cot';
 import { getPrices } from '@/lib/prices';
+import { EQUITY_INDEX_IDS, getEquityFlows } from '@/lib/equity-flows';
 import IndexBar from '../../IndexBar';
 import { PhaseTag } from '../../Overview';
 import Charts, { type ChartPoint } from './Charts';
@@ -48,20 +49,29 @@ export default async function MarketPage({ params }: { params: { id: string } })
   const last = m.rows[m.rows.length - 1];
   const prev = m.rows[m.rows.length - 2];
 
-  const prices = await getPrices(
-    m.id,
-    m.rows.map((r) => r.d)
-  );
+  const dates = m.rows.map((r) => r.d);
+  const isEquityIndex = EQUITY_INDEX_IDS.has(m.id);
+  const [prices, eqFlows] = await Promise.all([
+    getPrices(m.id, dates),
+    isEquityIndex ? getEquityFlows(m.id, dates) : Promise.resolve(null),
+  ]);
   const compSeries = compositeOscillator(m);
   const compMeta = compositeWeights(m);
   const points: ChartPoint[] = m.rows.map((r, i) => {
     const c = compSeries[i];
+    const ef = eqFlows?.get(r.d);
     const p: ChartPoint = {
       d: r.d,
       price: prices.get(r.d) ?? null,
       osc: c.val,
       oscDelta4: c.delta4,
       oscPhase: c.phase,
+      algo: ef?.algo ?? null,
+      insider: ef?.insider ?? null,
+      ctaPct: ef?.ctaPct ?? null,
+      volAlloc: ef?.volAlloc ?? null,
+      insiderBuyPct: ef?.insiderBuyPct ?? null,
+      dixPct: ef?.dixPct ?? null,
     };
     for (const g of groups) p[g.key] = Math.round(netPctOI(r, g.key) * 10) / 10;
     return p;

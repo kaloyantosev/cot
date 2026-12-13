@@ -20,14 +20,15 @@ jobs:
         with:
           node-version: 20
       - run: node scripts/fetch-cot.mjs
+      - run: node scripts/fetch-insiders.mjs || true
       - name: Commit if changed
         run: |
-          if git diff --quiet data/cot.json; then
+          if git diff --quiet data/cot.json data/insiders.json; then
             echo "No new report."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add data/cot.json
-          git commit -m "data: CFTC report $(node -p "require('./data/cot.json').asOf")"
+          git add data/cot.json data/insiders.json
+          git commit -m "data: CFTC & SEC Form 4 report $(node -p "require('./data/cot.json').asOf")"
           git push

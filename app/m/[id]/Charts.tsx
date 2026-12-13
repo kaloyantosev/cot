@@ -21,6 +21,12 @@ export type ChartPoint = {
   osc: number | null;
   oscDelta4: number | null;
   oscPhase: CompositePhase | null;
+  algo: number | null;
+  insider: number | null;
+  ctaPct: number | null;
+  volAlloc: number | null;
+  insiderBuyPct: number | null;
+  dixPct: number | null;
 } & Record<string, number | string | null>;
 
 type RangeKey = '3M' | '6M' | '1Y' | '3Y' | '5Y' | '10Y' | 'All' | 'Custom';
@@ -54,6 +60,34 @@ const tickDate = (d: string) => {
   return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1]} ${y.slice(2)}`;
 };
 
+function TogglePill({
+  active,
+  onClick,
+  color,
+  label,
+  title,
+}: {
+  active: boolean;
+  onClick: () => void;
+  color: string;
+  label: string;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+        active ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
+      }`}
+    >
+      <span className="h-2 w-2 rounded-full" style={{ background: color }} />
+      {label}
+    </button>
+  );
+}
+
 export default function Charts({
   points,
   compositeMeta,
@@ -70,6 +104,9 @@ export default function Charts({
   const [customTo, setCustomTo] = useState(maxDate);
   const [zoom, setZoom] = useState<[number, number] | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [showCot, setShowCot] = useState(true);
+  const [showAlgo, setShowAlgo] = useState(true);
+  const [showInsider, setShowInsider] = useState(true);
   const [showPrice, setShowPrice] = useState(true);
   const [priceScale, setPriceScale] = useState(1);
 
@@ -88,7 +125,13 @@ export default function Charts({
   }, [expanded]);
 
   const hasPrice = useMemo(() => points.some((p) => p.price !== null), [points]);
+  const hasAlgo = useMemo(() => points.some((p) => p.algo !== null), [points]);
+  const hasInsider = useMemo(() => points.some((p) => p.insider !== null), [points]);
+  const hasTriad = hasAlgo || hasInsider;
+
   const priceOn = hasPrice && showPrice;
+  const algoOn = hasAlgo && showAlgo;
+  const insiderOn = hasInsider && showInsider;
 
   const baseData = useMemo(() => {
     if (range === 'Custom') {
@@ -337,52 +380,102 @@ export default function Charts({
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
                 const pt = payload[0].payload as ChartPoint;
-                if (pt.osc === null && pt.price === null) return null;
+                if (pt.osc === null && pt.algo === null && pt.insider === null && pt.price === null) return null;
                 const meta = pt.oscPhase ? OSC_PHASE_META[pt.oscPhase] : null;
                 return (
                   <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
                     <div className="mb-1 text-muted">{label}</div>
-                    {meta && (
+                    {showCot && meta && (
                       <div className="mb-1 font-semibold" style={{ color: meta.color }}>
                         {meta.label}
                       </div>
                     )}
-                    {pt.osc !== null && (
+                    {showCot && pt.osc !== null && (
                       <div className="font-semibold num" style={{ color: '#a855f7' }}>
-                        Cycle Oscillator: {fmtSigned(pt.osc, 1)}
+                        COT: {fmtSigned(pt.osc, 1)}
                         {pt.oscDelta4 !== null && (
                           <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(pt.oscDelta4, 1)}</span>
                         )}
                       </div>
                     )}
-                    {priceOn && pt.price !== null && (
-                      <div className="font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                    {algoOn && pt.algo !== null && (
+                      <div className="font-semibold num" style={{ color: '#06b6d4' }}>
+                        Algos: {fmtSigned(pt.algo, 1)}
+                        {pt.ctaPct !== null && pt.volAlloc !== null && (
+                          <span className="ml-1.5 font-normal text-muted">
+                            CTA {fmtSigned(pt.ctaPct)}% · VolCtrl {pt.volAlloc}%
+                          </span>
+                        )}
+                      </div>
                     )}
-                    <div className="mt-1 space-y-0.5 num text-muted">
-                      {uniqueMeta.map((w) => {
-                        const v = pt[w.key];
-                        if (typeof v !== 'number') return null;
-                        return (
-                          <div key={w.key}>
-                            {w.label}: {fmtSigned(v, 1)}% OI
-                          </div>
-                        );
-                      })}
-                    </div>
+                    {insiderOn && pt.insider !== null && (
+                      <div className="font-semibold num" style={{ color: '#f59e0b' }}>
+                        Insiders: {fmtSigned(pt.insider, 1)}
+                        {(pt.insiderBuyPct !== null || pt.dixPct !== null) && (
+                          <span className="ml-1.5 font-normal text-muted">
+                            {pt.insiderBuyPct !== null ? `Form4 ${pt.insiderBuyPct.toFixed(1)}% buy` : ''}
+                            {pt.insiderBuyPct !== null && pt.dixPct !== null ? ' · ' : ''}
+                            {pt.dixPct !== null ? `DIX ${pt.dixPct.toFixed(1)}%` : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {priceOn && pt.price !== null && (
+                      <div className="mt-0.5 font-semibold num text-fg">Price: {fmtPrice(pt.price)}</div>
+                    )}
+                    {showCot && (
+                      <div className="mt-1 space-y-0.5 num text-muted">
+                        {uniqueMeta.map((w) => {
+                          const v = pt[w.key];
+                          if (typeof v !== 'number') return null;
+                          return (
+                            <div key={w.key}>
+                              {w.label}: {fmtSigned(v, 1)}% OI
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               }}
             />
-            <Line
-              yAxisId="left"
-              dataKey="osc"
-              name="Market Cycle Oscillator"
-              stroke="#a855f7"
-              strokeWidth={2.75}
-              dot={false}
-              isAnimationActive={false}
-              connectNulls={false}
-            />
+            {showCot && (
+              <Line
+                yAxisId="left"
+                dataKey="osc"
+                name="COT"
+                stroke="#a855f7"
+                strokeWidth={2.75}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls={false}
+              />
+            )}
+            {algoOn && (
+              <Line
+                yAxisId="left"
+                dataKey="algo"
+                name="Algos"
+                stroke="#06b6d4"
+                strokeWidth={2.25}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls={false}
+              />
+            )}
+            {insiderOn && (
+              <Line
+                yAxisId="left"
+                dataKey="insider"
+                name="Insiders"
+                stroke="#f59e0b"
+                strokeWidth={2.25}
+                dot={false}
+                isAnimationActive={false}
+                connectNulls={false}
+              />
+            )}
             {priceOn && (
               <Line
                 yAxisId="right"
@@ -448,27 +541,23 @@ export default function Charts({
             </span>
           )}
           {latest?.osc !== null && latest?.osc !== undefined && (
-            <span className="text-xs font-semibold num text-fg">
-              {fmtSigned(latest.osc, 1)}
-              {latest.oscDelta4 !== null && (
-                <span className="ml-1.5 font-normal text-muted">Δ4W {fmtSigned(latest.oscDelta4, 1)}</span>
-              )}
+            <span className="text-xs font-semibold num" style={{ color: '#a855f7' }}>
+              COT {fmtSigned(latest.osc, 1)}
+            </span>
+          )}
+          {hasAlgo && latest?.algo !== null && latest?.algo !== undefined && (
+            <span className="text-xs font-semibold num" style={{ color: '#06b6d4' }}>
+              · Algos {fmtSigned(latest.algo, 1)}
+            </span>
+          )}
+          {hasInsider && latest?.insider !== null && latest?.insider !== undefined && (
+            <span className="text-xs font-semibold num" style={{ color: '#f59e0b' }}>
+              · Insiders {fmtSigned(latest.insider, 1)}
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {hasPrice && (
-            <button
-              onClick={() => setShowPrice((v) => !v)}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
-                showPrice ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
-              }`}
-            >
-              <span className="h-0.5 w-3 bg-fg" />
-              Price
-            </button>
-          )}
           <div className="flex flex-wrap rounded-lg border border-line p-0.5 text-sm">
             {RANGES.map((r) => (
               <button
@@ -495,8 +584,54 @@ export default function Charts({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-1.5">
+        {hasTriad && (
+          <TogglePill
+            active={showCot}
+            onClick={() => setShowCot((v) => !v)}
+            color="#a855f7"
+            label="COT (Funds / Dealers)"
+            title="CFTC TFF denoised 10W SuperSmoother"
+          />
+        )}
+        {hasAlgo && (
+          <TogglePill
+            active={showAlgo}
+            onClick={() => setShowAlgo((v) => !v)}
+            color="#06b6d4"
+            label="Algos (CTA + VolCtrl + GEX)"
+            title="Systematic CTA trend + Vol-Control + Options Dealer Gamma (−100 dumped/short, +100 max long)"
+          />
+        )}
+        {hasInsider && (
+          <TogglePill
+            active={showInsider}
+            onClick={() => setShowInsider((v) => !v)}
+            color="#f59e0b"
+            label="Insiders (SEC Form 4 + DIX)"
+            title="SEC Form 4 open-market buy/sell ratio + Dark-Pool DIX (−100 heavy buying/accumulation, +100 heavy selling/distribution)"
+          />
+        )}
+        {hasPrice && (
+          <button
+            type="button"
+            onClick={() => setShowPrice((v) => !v)}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-opacity ${
+              showPrice ? 'border-line text-fg' : 'border-transparent text-muted opacity-45 hover:opacity-75'
+            }`}
+          >
+            <span className="h-0.5 w-3 bg-fg" />
+            Price
+          </button>
+        )}
+      </div>
+
       <p className="-mt-1 text-xs text-muted">
-        Denoised 10W SuperSmoother (−100 to +100): {weightSummary}. ≤ −50 Accumulation · ≥ +50 Distribution.
+        {hasTriad
+          ? 'All 3 participants share −100 (Accumulation / Bullish edge) to +100 (Distribution / Top risk). COT: ' +
+            weightSummary +
+            '.'
+          : `Denoised 10W SuperSmoother (−100 to +100): ${weightSummary}. ≤ −50 Accumulation · ≥ +50 Distribution.`}
       </p>
 
       {range === 'Custom' && (
